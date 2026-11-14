@@ -95,7 +95,9 @@ class Chunk extends Node2D:
 			draw_multimesh(_blood_mm, _blood_tex())
 		# Polegli ze sprite'ami: jeden MultiMesh na rodzaj żołnierza (setki ciał = kilka poleceń rysowania).
 		# Bufory dopisywane przy każdej śmierci (add_corpse) - tu tylko podanie gotowych danych karcie.
-		for key in bufs:
+		var keys: Array = bufs.keys()
+		keys.sort_custom(func(a, b): return String(a).begins_with("horse") and not String(b).begins_with("horse"))   # konie pod jeźdźcami
+		for key in keys:
 			var tex: Texture2D = Regiment.sprite_tex.get(key)
 			var buf: PackedFloat32Array = bufs[key]
 			if tex == null or buf.is_empty():
@@ -204,11 +206,11 @@ func _chunk(p: Vector2) -> Chunk:
 	return c
 
 
-func add_corpse(p: Vector2, col: Color, angle: float, horse := false, key := "") -> void:
-	Net.record([7, p, col, angle, horse, key])
+func add_corpse(p: Vector2, col: Color, angle: float, horse := false, key := "", exact := false) -> void:
+	Net.record([7, p, col, angle, horse, key, exact])
 	var c := _chunk(p)
-	# piechur pada w bok albo do tyłu (obrót ±60-180°); koń przewraca się na bok
-	var fall := randf_range(-0.6, 0.6) if horse else randf_range(1.0, PI) * (1.0 if randf() < 0.5 else -1.0)
+	# piechur pada w bok albo do tyłu (obrót ±60-180°); koń przewraca się na bok (exact: kąt już wylosowany)
+	var fall := 0.0 if exact else (randf_range(-0.6, 0.6) if horse else randf_range(1.0, PI) * (1.0 if randf() < 0.5 else -1.0))
 	c.corpses.append([p, col, angle + fall, horse, key])
 	if c.corpses.size() > MAX_PER_CHUNK:
 		c.corpses = c.corpses.slice(100)   # najstarsze znikają setkami - rzadkie przebudowanie buforów

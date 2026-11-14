@@ -1,0 +1,21 @@
+[gd_resource type="Resource" script_class="MapGenConfig" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/mapgen/map_gen_config.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+map_seed = 0
+hill_intensity = 1.0
+terrain_roughness = 1.0
+relief_shading = 1.0
+forest_density = 1.0
+agricultural_density = 1.0
+vegetation_density = 1.0
+settlement_density = 1.0
+road_density = 1.0
+river_meander = 1.0
+river_frequency = 1.0
+river_width = 1.0
+tree_density = 1.0
+field_size = 1.0
+wetland_coverage = 1.0

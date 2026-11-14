@@ -14,6 +14,7 @@ const SOLDIER_TURN := 4.0       # jak szybko obraca się ciało (rad/s)
 const MELEE_REACH := 7.0
 const FIRE_ARC := 1.15
 const SOLDIER_ARC := 0.61     # pojedynczy żołnierz strzela najwyżej ~35° w bok od frontu swojego szeregu
+const ART_RELOAD_REAL := 1.8  # działo polowe: wycior, ładunek, ubicie, podsypka, celowanie po odrzucie - ok. 2 strzały na minutę
 const RELOAD_REAL := 1.9      # ładowanie muszkietu w ogniu bitwy: ~2 strzały na minutę (dane z arkusza x1.9)
 const HIT_COMP := 1.85        # salwa rzadsza, ale skupiona - wyrównanie siły ognia (+~25% skuteczności)
 const RANGE_MULT := 1.15      # wszystkie jednostki strzelają nieco dalej niż w arkuszu
@@ -29,8 +30,8 @@ const HORSE_DRESS_SPEED := 8.0
 const DROWN_RATE := 0.035       # szansa na sekundę, że żołnierz w wodzie utonie
 const ART_DEPLOY_TIME := 4.0
 const STEP_CYCLE := 16.0            # droga, na której piechur robi dwa kroki (lewa + prawa)
-const GALLOP_CYCLE := 22.0          # droga jednego skoku konia w marszu/kłusie
-const GALLOP_CYCLE_CHARGE := 13.0   # ...i w szarży: szybka praca nóg
+const GALLOP_CYCLE := 22.0          # droga jednego pełnego kroku konia w kłusie
+const GALLOP_CYCLE_CHARGE := 27.0   # ...i w szarży: długi skok cwału (ok. 2,5 skoku na sekundę)
 const SQUARE_READY_COH := 5.0   # średnia odległość od miejsc, przy której czworobok uznajemy za zwarty
 const DIRECT_MAX := 240.0     # do tej odległości pułk tylko "przestawia się"; dalej maszeruje zwartym szykiem
 
@@ -91,6 +92,15 @@ var s_cool := PackedFloat32Array()
 var s_aim := PackedFloat32Array()
 var s_vel := PackedVector2Array()
 var s_jit := PackedVector2Array()
+# Sztab pułku to zwykli żołnierze szyku - różnią się tylko wyglądem i dźwiękiem (werbel, komenda).
+const ROLE_DRUM := 1
+const ROLE_OFFICER := 2
+const ROLE_COLOUR := 3
+var s_role := PackedByteArray()      # 0 = szeregowy, 1 = dobosz, 2 = oficer, 3 = chorąży
+var _flag_pos := Vector2.ZERO        # gdzie leży sztandar po śmierci chorążego
+var _drummer_back := 0.0             # sekundy, zanim ktoś podejmie bęben po poległym doboszu
+var _si := -1                       # rysowanie: indeks właśnie rysowanej postaci sztabu (faza kroku)
+var _sa := 0.0                       # rysowanie: kierunek, w który patrzy właśnie rysowana postać sztabu
 var jitter_scale := 1.0   # rozrzut ludzi wokół miejsc w szyku: 1 = musztra, więcej = bezład (np. jazda w bitewnym chaosie)
 # Szarża jazdy: po pierwszym kontakcie blok jeszcze pędzi, każdy koń uderza osobno, część przebija się przez szereg.
 const CHARGE_THROUGH_T := 2.2      # s: tyle najdłużej trwa przejazd szarży po pierwszym kontakcie
@@ -108,6 +118,7 @@ var _direct := false                # przejście na nową pozycję: każdy żoł
 var _direct_t := 0.0
 var _direct_best := INF
 var _direct_stall := 0.0
+var _direct_block := 0.0            # do tej chwili pułk nie próbuje ponownie "przejścia wprost" (po zacięciu idzie blokiem)
 var fire_at_will := true            # false = piechota strzela tylko do wskazanego celu (na rozkaz gracza)
 var _step := PackedFloat32Array()      # faza kroku każdego żołnierza (cykle; rośnie tylko, gdy idzie)
 var _tmult := 1.0                     # mnożnik terenu, z jakim porusza się środek pułku
@@ -139,6 +150,8 @@ var _disengage_until := -1.0
 var _last_autoface := -100.0
 var _idle_since := 0.0
 var waypoints: Array[Vector2] = []  # trasa (ostatni punkt = cel rozkazu)
+const SLOW_PACE := 0.62            # wolny marsz: ułamek zwykłego tempa
+var slow_pace := false             # tempo marszu ustawione przez gracza: false = zwykłe (»»), true = wolne (»)
 var march_mode := false            # bieżący rozkaz idzie drogami kolumną (wybierane automatycznie)
 var _in_column := false
 var limber_u := 0.0          # artyleria: 0 = działa rozłożone (mogą strzelać), 1 = złożone na przodkach (szybki marsz)
@@ -193,7 +206,7 @@ func setup(p_team: int, p_name: String, key: String, p_center: Vector2, p_facing
 	walk_speed = t["walk"]
 	run_speed = t["run"]
 	fire_range = float(t["range"]) * RANGE_MULT
-	reload_time = t["reload"] * (RELOAD_REAL if kind == "inf" else 1.0)
+	reload_time = t["reload"] * (RELOAD_REAL if kind == "inf" else (ART_RELOAD_REAL if kind == "art" else 1.0))
 	center = p_center
 	facing = p_facing
 	move_facing = p_facing
@@ -214,6 +227,8 @@ func setup(p_team: int, p_name: String, key: String, p_center: Vector2, p_facing
 		s_tgt_reg.append(null)
 		s_tgt_idx.append(-1)
 		s_block.append(0.0)
+		s_role.append(0)
+	_assign_staff()
 
 
 const MEN_MULT := 2   # liczebność piechoty i jazdy względem danych jednostek (front rośnie, szeregi zostają)
@@ -292,6 +307,7 @@ func add_recruit() -> void:
 	s_tgt_reg.append(null)
 	s_tgt_idx.append(-1)
 	s_block.append(0.0)
+	s_role.append(0)
 	_rest_key = Vector3(INF, INF, INF)   # szyk się zmienił
 
 
@@ -401,6 +417,7 @@ func net_fit(n: int) -> void:
 	s_aim.resize(n)
 	s_vel.resize(n)
 	s_block.resize(n)
+	s_role.resize(n)
 	s_tgt_reg.resize(n)
 	s_tgt_idx.resize(n)
 
@@ -660,7 +677,9 @@ func _apply_order(final: Array) -> void:
 	var nc := PackedFloat32Array()
 	var na := PackedFloat32Array()
 	var nv := PackedVector2Array()
+	var nro := PackedByteArray()
 	for k in final:
+		nro.append(s_role[k])
 		np.append(s_pos[k])
 		nh.append(s_hp[k])
 		nr.append(s_reload[k])
@@ -673,10 +692,84 @@ func _apply_order(final: Array) -> void:
 	s_cool = nc
 	s_aim = na
 	s_vel = nv
+	s_role = nro
 	for i in n:
 		s_tgt_reg[i] = null
 		s_tgt_idx[i] = -1
 	_rest_n = -1
+	_staff_to_rear()
+
+
+func _rear_of_file(k: int) -> int:
+	## Ostatni żołnierz pliku k (miejsca w szeregu liczone od środka), -1 gdy takiego pliku nie ma.
+	var n := s_pos.size()
+	var f := files_for(n)
+	if k >= mini(f, n):
+		return -1
+	return k + ((n - 1 - k) / f) * f
+
+
+func _assign_staff() -> void:
+	## Sztab na początku: tył środkowych plików - chorąży w środku, oficer i dobosz obok. Dalej to zwykli żołnierze.
+	if kind == "art" or s_pos.size() < 6:
+		return
+	var roles := [ROLE_COLOUR, ROLE_OFFICER, ROLE_DRUM]
+	for k in 3:
+		var i := _rear_of_file(k)
+		if i >= 0 and s_role[i] == 0:
+			s_role[i] = roles[k]
+
+
+func has_drummer() -> bool:
+	return s_role.find(ROLE_DRUM) >= 0
+
+
+func _promote(role: int, near := Vector2.INF) -> void:
+	## Ktoś z szeregu przejmuje rolę poległego: podnosi sztandar (najbliższy), bierze bęben, obejmuje komendę.
+	var n := s_pos.size()
+	if kind == "art" or n == 0 or s_role.find(role) >= 0:
+		return
+	var best := -1
+	if near != Vector2.INF:
+		var bd := INF
+		for i in n:
+			if s_role[i] == 0 and s_hp[i] > 0.0:
+				var d := s_pos[i].distance_squared_to(near)
+				if d < bd:
+					bd = d
+					best = i
+	else:
+		for i in range(n - 1, -1, -1):
+			if s_role[i] == 0 and s_hp[i] > 0.0:
+				best = i
+				break
+	if best < 0:
+		return
+	s_role[best] = role
+	_staff_to_rear()
+
+
+func _staff_to_rear() -> void:
+	## Sztab trzyma się tyłu po żołniersku: kto ze sztabu ma kogoś za plecami w swoim pliku, zamienia się z nim
+	## miejscem (obaj po prostu przechodzą) - bez osobnego, sztucznego miejsca za szykiem.
+	var n := s_pos.size()
+	if kind == "art" or wedge or n < 2 or s_role.size() != n or state == State.ROUTING or state == State.MELEE:
+		return
+	var step := 4 * _square_k(n) if square else files_for(n)
+	var moved := false
+	for start in n:
+		if s_role[start] == 0:
+			continue
+		var i := start
+		while i + step < n and s_role[i + step] == 0:
+			_swap_soldiers(i, i + step)
+			i += step
+			moved = true
+			if square:
+				break
+	if moved:
+		_cohesion = maxf(_cohesion, 9.0)   # ludzie muszą przejść na nowe miejsca
+		_rest_n = -1
 
 
 func centroid() -> Vector2:
@@ -728,6 +821,9 @@ func order_move(pos: Vector2, f: float, files := -1, cap := -1.0) -> void:
 		# trasa i szyk muszą wyjść z miejsca, gdzie pułk faktycznie jest, inaczej najpierw szedłby na stary cel
 		center = anchor()
 		_direct = false
+	elif state == State.IDLE and not s_pos.is_empty() and centroid().distance_to(center) > formation_width() * 0.5 + formation_depth() + 40.0:
+		center = centroid() + forward() * formation_depth() * 0.5   # pułk stoi gdzie indziej niż jego "środek": rozkaz liczy się od ludzi
+	_direct_block = 0.0
 	if state == State.MELEE or battle.sim_time < _disengage_until:
 		_disengage_until = battle.sim_time + 7.0   # odwrót z walki: przez chwilę nikt nas nie wiąże zwarciem
 		center = centroid()
@@ -995,6 +1091,14 @@ func order_ammo(a: int) -> void:
 		Net.inst.cmd(["ammo", net_id, ammo])
 
 
+func order_pace(slow: bool) -> void:
+	## Tempo marszu: zwykłe (dwie strzałki) albo wolne (jedna) - wolny marsz mniej męczy i szyk trzyma się równiej.
+	if Net.is_client():
+		Net.inst.cmd(["pace", net_id, slow])
+		return
+	slow_pace = slow
+
+
 func order_fire_at_will(on: bool) -> void:
 	if Net.is_client():
 		Net.inst.cmd(["fire", net_id, on])
@@ -1188,8 +1292,8 @@ func move_mult() -> float:
 	## (piesza ~ tempo piechoty w marszu forsownym, konna ~ tempo jazdy).
 	if kind == "art" and limber_u >= 1.0:
 		var want := 36.0 if base_key == "horse_art" else 22.0
-		return maxf(2.2 if base_key == "horse_art" else 1.9, want / maxf(walk_speed, 1.0))
-	return 1.0
+		return maxf(2.2 if base_key == "horse_art" else 1.9, want / maxf(walk_speed, 1.0)) * (SLOW_PACE if slow_pace else 1.0)
+	return SLOW_PACE if slow_pace else 1.0
 
 
 func is_limbering() -> bool:
@@ -1223,10 +1327,17 @@ func simulate(dt: float) -> void:
 		return
 	if _flag_down > 0.0:
 		_flag_down -= dt   # ktoś z szeregu podnosi sztandar
+		if _flag_down <= 0.0:
+			_promote(ROLE_COLOUR, _flag_pos)
 	if not officer_alive:
 		_officer_back -= dt
 		if _officer_back <= 0.0:
 			officer_alive = true   # podoficer przejmuje komendę - znów salwy
+			_promote(ROLE_OFFICER)
+	if _drummer_back > 0.0:
+		_drummer_back -= dt
+		if _drummer_back <= 0.0:
+			_promote(ROLE_DRUM)
 	_update_rank_swap()
 	_update_volley()
 	if kind == "art" and state != State.MOVING and limber_u > 0.0:
@@ -1280,6 +1391,8 @@ func _update_stamina(dt: float) -> void:
 			d = 4.0 if garrisoned else (1.2 if fire_target != null else 2.5)
 		State.MOVING:
 			d = -0.12 if (kind == "cav" or limber_u >= 1.0) else -0.2
+			if slow_pace:
+				d = 0.25   # wolnym krokiem ludzie i konie powoli odzyskują siły
 			var c := battle.terrain.cell_at(center)
 			if c == Terrain.FORD or c == Terrain.SWAMP or c == Terrain.WATER or c == Terrain.RAVINE:
 				d -= 0.6
@@ -1316,19 +1429,31 @@ func _remove_dead() -> void:
 	var i := s_pos.size() - 1
 	while i >= 0:
 		if s_hp[i] <= 0.0:
-			# dowódca też może paść: pułk traci rytm salw, dopóki komendy nie przejmie podoficer
-			if kind == "inf" and officer_alive and randf() < 1.0 / maxf(s_pos.size(), 1.0):
-				officer_alive = false
-				_officer_back = randf_range(18.0, 32.0)
-				morale -= 5.0 / discipline
-				if team == 0:
-					battle.message("%s: officer down - firing at will" % reg_name)
-			# chorąży stoi za szykiem, ale też ginie: utrata sztandaru mocno uderza w morale
-			if kind != "art" and _flag_down <= 0.0 and randf() < 1.0 / maxf(s_pos.size(), 1.0):
-				_flag_down = randf_range(4.0, 8.0)
-				morale -= 7.0 / discipline
+			# sztab ginie jak każdy inny żołnierz - wtedy, gdy trafiony zostanie właśnie on
+			match s_role[i]:
+				ROLE_OFFICER:
+					# pułk traci rytm salw, dopóki komendy nie przejmie podoficer
+					officer_alive = false
+					_officer_back = randf_range(18.0, 32.0)
+					morale -= 5.0 / discipline
+					if kind == "inf" and team == 0:
+						battle.message("%s: officer down - firing at will" % reg_name)
+				ROLE_COLOUR:
+					# utrata sztandaru mocno uderza w morale; leży tam, gdzie padł chorąży
+					_flag_down = randf_range(4.0, 8.0)
+					_flag_pos = s_pos[i]
+					morale -= 7.0 / discipline
+				ROLE_DRUM:
+					_drummer_back = randf_range(10.0, 18.0)
+			s_role[i] = 0
 			if not battle.terrain.is_water(s_pos[i]):
-				battle.corpses.add_corpse(s_pos[i], _uniform()["coat"], s_aim[i], kind == "cav", sprite_key())
+				if kind == "cav" and sprite_tex.has("horse#0~0"):
+					# koń i jeździec to osobne sprite'y: padają razem, pod tym samym kątem
+					var fall_a := s_aim[i] + randf_range(-0.6, 0.6)
+					battle.corpses.add_corpse(s_pos[i], _uniform()["coat"], fall_a, true, "horse#0~%d" % coat_of(i), true)
+					battle.corpses.add_corpse(s_pos[i], _uniform()["coat"], fall_a, true, sprite_key(), true)
+				else:
+					battle.corpses.add_corpse(s_pos[i], _uniform()["coat"], s_aim[i], kind == "cav", sprite_key())
 			var last := s_pos.size() - 1
 			var hole := i
 			if kind != "art" and not square and not wedge and state != State.ROUTING:
@@ -1351,9 +1476,12 @@ func _remove_dead() -> void:
 			s_tgt_reg.resize(last)
 			s_tgt_idx.resize(last)
 			s_block.resize(last)
+			s_role.resize(last)
 		i -= 1
 	if removed and kind != "art" and not square and not wedge and state != State.ROUTING 			and not s_pos.is_empty() and files_for(s_pos.size()) != files0:
 		_reform()   # front się skrócił: każdy na najbliższe miejsce w nowym szyku (raz na wiele strat)
+	elif removed:
+		_staff_to_rear()
 
 
 func _copy_soldier(from: int, to: int) -> void:
@@ -1366,6 +1494,7 @@ func _copy_soldier(from: int, to: int) -> void:
 	s_tgt_reg[to] = s_tgt_reg[from]
 	s_tgt_idx[to] = s_tgt_idx[from]
 	s_block[to] = s_block[from]
+	s_role[to] = s_role[from]
 
 
 func _blocked_at(q: Vector2) -> bool:
@@ -1866,10 +1995,22 @@ func _move(dt: float) -> void:
 					_direct_stall = 0.0
 				else:
 					_direct_stall += dt   # nikt się nie przybliża (np. ktoś utknął za zboczem)
-				if (_cohesion < 2.0 and _direct_t > 0.5) or (_direct_stall > 4.0 and _direct_t > 3.0) or _direct_t > 90.0:
+				if _cohesion < 2.0 and _direct_t > 0.5:
 					_direct = false
 					_set_idle()
 					waypoints.clear()
+				elif (_direct_stall > 4.0 and _direct_t > 3.0) or _direct_t > 90.0:
+					# zacięło się, a ludzie wciąż daleko od celu: `center` nie może zostać na celu bez żołnierzy
+					# (strzałki, zaznaczanie i kolejne rozkazy liczyłyby się z pustego miejsca) - szyk wraca tam,
+					# gdzie pułk faktycznie jest, i dochodzi do celu zwykłym marszem
+					if centroid().distance_to(center) > formation_depth() + 30.0:
+						center = anchor()
+						_direct = false
+						_direct_block = battle.sim_time + 10.0
+					else:
+						_direct = false
+						_set_idle()
+						waypoints.clear()
 			elif kind == "art" and _needs_limber and limber_u < 1.0:
 				# składanie dział: obsługa podprowadza przodki z końmi i zaczepia lawety
 				limber_u = minf(1.0, limber_u + dt / limber_time())   # bez obrotu w miejscu - zaprzęg skręca w marszu
@@ -1890,7 +2031,7 @@ func _move(dt: float) -> void:
 					pass   # złożona bateria skręca łukiem (niżej), nie obraca się w miejscu
 				elif absf(angle_difference(facing, nd)) > 0.25:
 					set_facing(nd)
-			elif d < DIRECT_MAX and waypoints.size() <= 1 and _can_flow_in():
+			elif d < DIRECT_MAX and waypoints.size() <= 1 and _can_flow_in() and battle.sim_time >= _direct_block:
 				# Ostatni odcinek: pułk nie dochodzi blokiem, żeby dopiero na miejscu się obracać - szyk "staje"
 				# od razu w docelowym miejscu i kierunku, a każdy żołnierz idzie prosto na swoje najbliższe miejsce.
 				# Bliżsi stają pierwsi, reszta dochodzi.
@@ -2112,7 +2253,8 @@ func _update_soldiers(dt: float) -> void:
 	var reg_block_still := reg_vel.length_squared() < 1.0   # pułk jako całość stoi (albo przestawia się w miejscu)
 	var through := kind == "cav" and state == State.CHARGING and _charge_contact_t >= 0.0   # przejazd szarży
 	var disengaging := battle.sim_time < _disengage_until and state == State.MOVING
-	if kernel != null and not is_art:
+	var cav_rest := _cav_settle(dt, n)
+	if kernel != null and not is_art and not cav_rest:
 		_update_soldiers_native(dt, n, fire_slots, in_melee, routing, retarget, catch_up, column, col_slots, base_vel,
 			nfiles, reg_block_still, through, disengaging)
 		return
@@ -2177,6 +2319,9 @@ func _update_soldiers(dt: float) -> void:
 			free_move = false
 			if column:
 				goal = col_slots[i] + (rgt * s_jit[i].x - fwd * s_jit[i].y) * 0.4
+			elif cav_rest:
+				goal = _cav_slots[i]
+				aim = _cav_aims[i]
 			elif is_art or square or wedge:
 				goal = slot_pos(i, n)
 				if square:
@@ -2460,13 +2605,58 @@ func _human_turn(i: int, heading: float, want: float, rate: float, dt: float, ca
 	return rotate_toward(heading, want, rate * pace * clampf(diff / 0.55, 0.3, 1.0))
 
 
+const CAV_FUSS_TIME := 3.0   # tyle sekund koń równa do swojego miejsca w szeregu; potem zostaje tam, gdzie stoi
+var _cav_fuss := PackedFloat32Array()
+var _cav_slots := PackedVector2Array()
+var _cav_aims := PackedFloat32Array()
+var _cav_key: Array = []
+
+
+func _cav_settle(dt: float, n: int) -> bool:
+	## Stojąca jazda nie równa szeregu w nieskończoność. Koń, który po zatrzymaniu pułku stoi blisko swojego miejsca
+	## i mniej więcej frontem, ma chwilę na dojście; jeśli mu się nie uda (las, ciasno, inny koń na drodze), zostaje
+	## tam, gdzie stoi, i tak jak stoi - bez wolt i przepychania. Nowy rozkaz, zwrot albo zmiana szyku równa od nowa.
+	if kind != "cav" or state != State.IDLE or reg_vel != Vector2.ZERO or square:
+		_cav_key = []
+		return false
+	var key := [center, facing, n, wedge, files_for(n)]
+	if key != _cav_key:
+		_cav_key = key
+		_cav_fuss.resize(n)
+		_cav_fuss.fill(0.0)
+		_cav_slots.resize(n)
+		_cav_aims.resize(n)
+	var near := spacing * 2.5
+	var fwd := forward()
+	var rgt := Vector2(-fwd.y, fwd.x)
+	var nf := files_for(n)
+	for i in n:
+		var limit := CAV_FUSS_TIME + (s_jit[i].x + 1.0) * 0.8
+		if _cav_fuss[i] >= limit:
+			continue
+		var sl := slot_pos(i, n) if wedge else (center + rgt * (file_x(i % nf, nf) * spacing + s_jit[i].x * jitter_scale)
+			- fwd * (float(i / nf) * rank_spacing + s_jit[i].y * jitter_scale))
+		_cav_slots[i] = sl
+		_cav_aims[i] = facing
+		var d := s_pos[i].distance_to(sl)
+		var mis := absf(angle_difference(s_aim[i], facing))
+		if (d < 0.8 and mis < 0.12) or d > near:
+			continue   # stoi równo albo jest jeszcze daleko - niech dojdzie
+		_cav_fuss[i] += dt * (0.4 if mis > 1.2 else 1.0)   # odwrócony tyłem dostaje więcej czasu na zwrot
+		if _cav_fuss[i] >= limit:
+			_cav_slots[i] = s_pos[i]
+			_cav_aims[i] = s_aim[i]
+	return true
+
+
 func _update_resting(dt: float, n: int, fire_slots: int, art_ready: bool) -> void:
 	var turn_rate := SOLDIER_TURN * dt
 	var has_target := fire_target != null
+	var cav_keep := kind == "cav" and not _cav_key.is_empty() and _cav_aims.size() == n
 	for i in n:
 		s_reload[i] -= dt
 		s_cool[i] -= dt
-		var aim := square_dir(i, n) if square else facing
+		var aim := square_dir(i, n) if square else (_cav_aims[i] if cav_keep else facing)
 		if has_target and (i < fire_slots or square):
 			var ta := (fire_target.center - s_pos[i]).angle()
 			aim += clampf(angle_difference(aim, ta), -SOLDIER_ARC, SOLDIER_ARC)   # tułów obraca się tylko trochę
@@ -2642,6 +2832,9 @@ func _swap_soldiers(a: int, b: int) -> void:
 	var bl := s_block[a]
 	s_block[a] = s_block[b]
 	s_block[b] = bl
+	var ro := s_role[a]
+	s_role[a] = s_role[b]
+	s_role[b] = ro
 	var jt := s_jit[a]
 	s_jit[a] = s_jit[b]
 	s_jit[b] = jt
@@ -2677,7 +2870,8 @@ func _update_rank_swap() -> void:
 	if fired < ceili(back * 0.6) or ready < ceili(back * VOLLEY_READY):
 		return
 	for i in back:
-		_swap_soldiers(i, i + files)
+		if s_role[i] == 0 and s_role[i + files] == 0:   # sztab nie wychodzi do pierwszego szeregu
+			_swap_soldiers(i, i + files)
 	_swap_at = now
 	_first_loaded = -1.0
 	_cohesion = 9.0      # wyjście z "szybkiej ścieżki" stojącego szyku: ludzie muszą przejść na nowe miejsca
@@ -2748,6 +2942,8 @@ func _may_fire(i: int) -> bool:
 	## Piechota z dowódcą strzela tylko na komendę (każdy z małym opóźnieniem), bez dowódcy - kiedy załaduje.
 	if kind != "inf":
 		return true
+	if s_role[i] != 0:
+		return false   # dobosz, oficer i chorąży nie mają muszkietu
 	if battle.sim_time - _swap_at < RANK_SWAP_TIME:
 		return false   # zamiana szeregów: nikt nie strzela w biegu
 	if battle.sim_time - _idle_since < _make_ready:
@@ -2891,13 +3087,16 @@ func _fire_cannon(i: int) -> void:
 		_fire_canister(i, gun, tp, dist)
 		return
 	var shell_chance := float(Battle.UNIT_TYPES[unit_key].get("shell", 0.3))
-	var spread := dist * 0.06 / accuracy
+	# gładkolufowe działo celowane na oko: kierunek trzyma nieźle, ale odległość (podniesienie lufy, ładunek) rozrzuca
+	# mocno - kule często padają przed celem albo przenoszą
+	var spread := dist * 0.05 / accuracy
 	if ammo == 1:
 		shell_chance = 0.0
 	elif ammo == 2:
 		shell_chance = 1.0
 		spread *= 1.35       # lont granatu przycinany na oko - większy rozrzut
-	var impact := tp + Vector2(randf_range(-1, 1), randf_range(-1, 1)) * spread
+	var aim_dir := (tp - gun).normalized()
+	var impact := tp + aim_dir.orthogonal() * randfn(0.0, spread) + aim_dir * randfn(0.0, spread * 2.1)
 	var dir := (impact - gun).normalized()
 	battle.spawn_ball(gun + dir * 17.0, impact, team, shell_chance, float(Battle.UNIT_TYPES[unit_key].get("power", 1.0)))
 	battle.effects.add_cannon_smoke(gun + dir * 17.0, dir)
@@ -2922,7 +3121,7 @@ func _fire_canister(i: int, gun: Vector2, tp: Vector2, dist: float) -> void:
 		var to := q - gun
 		if to.length() > dist + 40.0 or absf(angle_difference(dir.angle(), to.angle())) > cone:
 			continue
-		if randf() < 0.32 * accuracy * lerpf(1.3, 0.7, dist / CANISTER_RANGE) * cover * (1.0 - tgt.armor):
+		if randf() < 0.26 * accuracy * lerpf(1.3, 0.7, dist / CANISTER_RANGE) * cover * (1.0 - tgt.armor):
 			tgt.damage(j, randf_range(80.0, 160.0))
 			hits += 1
 			if hits >= 12:
@@ -3268,24 +3467,35 @@ func _draw_impl() -> void:
 			_:
 				_draw_infantry(n, body, dark)
 
-	# Sztab pułku za szykiem: chorąży ze sztandarem w środku, oficer z jednej strony, dobosz z drugiej
-	# (w czworoboku - w jego środku; w zwarciu sztandar zostaje pośród walczących).
-	if state != State.ROUTING and kind != "art" and n > 0:
-		if state == State.MELEE:
-			_draw_standard(centroid(), tex)
-		else:
-			var base := anchor() - fwd * (formation_depth() + rank_spacing * 1.3)
-			var gap := 11.0 if kind == "inf" else 16.0
-			if square:
-				base = center
-				gap = 8.0
-			# sztandar zawsze wznosi się w górę ekranu: postać stojąca nad chorążym odsuwa się dalej, poza drzewiec i płachtę
-			var g_off := gap + (10.0 if right.y < -0.5 else 0.0)
-			var g_dr := gap + (10.0 if -right.y < -0.5 else 0.0)
-			if officer_alive:
-				_draw_officer(base + right * g_off + fwd * 1.5, tex)
-			_draw_drummer(base - right * g_dr - fwd * 0.5, tex)
-			_draw_standard(base, tex)
+	# Sztab pułku: zwykli żołnierze szyku w innym stroju - rysowani tam, gdzie faktycznie stoją i idą.
+	if kind != "art" and s_role.size() == n:
+		var colour := -1
+		for i in n:
+			var ro := s_role[i]
+			if ro == 0:
+				continue
+			_sa = s_aim[i]
+			_si = i
+			var sp := s_pos[i]
+			if kind == "cav":
+				sp += Vector2.from_angle(_sa) * 3.0   # jak reszta jazdy: koń obraca się na zadzie
+			if ro == ROLE_OFFICER:
+				_draw_officer(sp, tex)
+			elif ro == ROLE_DRUM:
+				_draw_drummer(sp, tex)
+			else:
+				colour = i
+		if colour >= 0:
+			_sa = s_aim[colour]
+			_si = colour
+			_draw_standard(s_pos[colour] + (Vector2.from_angle(_sa) * 3.0 if kind == "cav" else Vector2.ZERO), tex)
+		elif _flag_down > 0.0:
+			# chorąży padł: sztandar leży na ziemi, aż ktoś go podniesie
+			var d := Vector2.from_angle(facing + 2.2)
+			draw_line(_flag_pos, _flag_pos + d * 16.5, OL, 1.0)
+			draw_line(_flag_pos, _flag_pos + d * 16.5, Color(0.36, 0.23, 0.11), 0.58)
+			var across := d.orthogonal() if d.orthogonal().y > 0.0 else -d.orthogonal()
+			_flag_mesh(_flag_pos + d * 16.2, across, -d, 11.0, 7.6, float(net_id), 0.55, _flag_tex(Battle.nation(team), kind == "cav"))   # płachta leży na ziemi
 
 
 func _fig_ell(c: Vector2, rx: float, ry: float, ang: float, col: Color) -> void:
@@ -3302,7 +3512,7 @@ func _fig_ell(c: Vector2, rx: float, ry: float, ang: float, col: Color) -> void:
 func _fig_body(p: Vector2, coat: Color, hat: int) -> void:
 	## Pieszy z góry: cień, ramiona w płaszczu (światło z lewej-góry), głowa i nakrycie głowy.
 	## hat: 0 = czako, 1 = bikorn (oficer, noszony w poprzek), 2 = futrzana czapa grenadierska.
-	var f := facing
+	var f := _sa
 	var fwd := Vector2.from_angle(f)
 	var light := Vector2(-0.5, -0.5)
 	_fig_ell(p + Vector2(1.3, 1.6), 1.9, 3.4, f, Color(0, 0, 0, 0.25))           # cień
@@ -3326,13 +3536,17 @@ func _fig_body(p: Vector2, coat: Color, hat: int) -> void:
 
 func _draw_officer(p: Vector2, tex: Texture2D) -> void:
 	## Oficer: bikorn, złote epolety, szabla - w spoczynku na ramieniu, w natarciu wzniesiona przed siebie.
-	var fwd := forward()
+	var fwd := Vector2.from_angle(_sa)
 	var side := fwd.orthogonal()
 	var gold := Color(0.95, 0.78, 0.3)
 	var attack := state == State.CHARGING or (state == State.MOVING and attack_target != null)
+	var ot: Texture2D = sprite_tex.get(sprite_key() + ("#of2" if attack else "#of1"))
+	if ot != null:
+		_blit_staff(p, ot)   # wypalony oficer - ten sam styl i szczegóły co szeregowi
+		return
 	if kind == "cav":
 		if tex != null:
-			draw_set_transform(p, facing, Vector2(1.0, -1.0))
+			draw_set_transform(p, _sa, Vector2(1.0, -1.0))
 			draw_texture_rect(tex, Rect2(-SPRITE_WORLD * 0.5, -SPRITE_WORLD * 0.5, SPRITE_WORLD, SPRITE_WORLD), false)
 			draw_set_transform(Vector2.ZERO)
 		# pióropusz i epolety jeźdźca - widać, kto dowodzi szwadronem
@@ -3342,10 +3556,6 @@ func _draw_officer(p: Vector2, tex: Texture2D) -> void:
 			draw_circle(p + side * sg * 2.6 - fwd * 0.6, 0.65, gold)
 		if attack:
 			draw_line(p + side * 2.8, p + side * 3.2 + fwd * 8.0, Color(0.85, 0.87, 0.9), 0.6)
-		return
-	var ot: Texture2D = sprite_tex.get(sprite_key() + ("#of2" if attack else "#of1"))
-	if ot != null:
-		_blit_staff(p, ot)   # wypalony oficer - ten sam styl i szczegóły co szeregowi
 		return
 	var coat: Color = Battle.NATION_COATS[Battle.nation(team)]
 	var hand := p + side * 2.7 + fwd * 0.6
@@ -3363,14 +3573,24 @@ func _draw_officer(p: Vector2, tex: Texture2D) -> void:
 func _draw_drummer(p: Vector2, tex: Texture2D) -> void:
 	## Dobosz: werbel u boku (mosiężny korpus, biała skóra, barwne obręcze) i dwie pałki. W marszu pałki biją
 	## na zmianę; w miejscu - spoczywają na bębnie. Jazda: kotły po obu stronach konia.
-	var fwd := forward()
+	var fwd := Vector2.from_angle(_sa)
 	var side := fwd.orthogonal()
 	var t := battle.sim_time * 9.0 + float(net_id)
 	var beating := state == State.MOVING or state == State.CHARGING
 	var hoop := Color(0.75, 0.12, 0.12) if Battle.nation(team) != 0 else Color(0.15, 0.25, 0.7)
+	# wypalony dobosz: bije pałkami tylko wtedy, gdy jego werbel faktycznie słychać (patrz Sfx), inaczej pałki leżą na bębnie;
+	# kotły jazdy biją w marszu
+	var drumming := (battle.sfx != null and battle.sfx.is_drumming(self)) or (kind == "cav" and beating)
+	var frame := "#dr0"
+	if drumming:
+		frame = "#dr1" if int(battle.sim_time * 7.0 + float(net_id)) % 2 == 0 else "#dr2"
+	var dt2: Texture2D = sprite_tex.get(sprite_key() + frame)
+	if dt2 != null:
+		_blit_staff(p, dt2)
+		return
 	if kind == "cav":
 		if tex != null:
-			draw_set_transform(p, facing, Vector2(1.0, -1.0))
+			draw_set_transform(p, _sa, Vector2(1.0, -1.0))
 			draw_texture_rect(tex, Rect2(-SPRITE_WORLD * 0.5, -SPRITE_WORLD * 0.5, SPRITE_WORLD, SPRITE_WORLD), false)
 			draw_set_transform(Vector2.ZERO)
 		for sg in [-1.0, 1.0]:
@@ -3380,15 +3600,6 @@ func _draw_drummer(p: Vector2, tex: Texture2D) -> void:
 			draw_circle(kc, 1.6, Color(0.92, 0.88, 0.78))
 			var hit: float = 0.6 * maxf(0.0, sin(t + (0.0 if sg < 0.0 else PI))) if beating else 0.0
 			draw_line(kc - fwd * (2.6 + hit * 2.0), kc + fwd * 0.2 * (1.0 - hit), Color(0.35, 0.22, 0.1), 0.45)
-		return
-	# wypalony dobosz: bije pałkami tylko wtedy, gdy jego werbel faktycznie słychać (patrz Sfx), inaczej pałki leżą na bębnie
-	var drumming := battle.sfx != null and battle.sfx.is_drumming(self)
-	var frame := "#dr0"
-	if drumming:
-		frame = "#dr1" if int(battle.sim_time * 7.0 + float(net_id)) % 2 == 0 else "#dr2"
-	var dt2: Texture2D = sprite_tex.get(sprite_key() + frame)
-	if dt2 != null:
-		_blit_staff(p, dt2)
 		return
 	var coat: Color = Battle.NATION_COATS[Battle.nation(team)]
 	if Battle.nation(team) == 0:
@@ -3415,93 +3626,153 @@ func _draw_drummer(p: Vector2, tex: Texture2D) -> void:
 
 func _blit_staff(p: Vector2, t: Texture2D) -> void:
 	## Postać sztabu pułku z wypalonego sprite'a (obrócona frontem pułku; QuadMesh ma oś Y odwróconą).
-	draw_set_transform(p, facing, Vector2(1.0, -1.0))
-	draw_texture_rect(t, Rect2(-SPRITE_WORLD * 0.5, -SPRITE_WORLD * 0.5, SPRITE_WORLD, SPRITE_WORLD), false)
+	## Pieszy sztab w marszu dostaje pod spód osobny sprite nóg (krok w tym samym rytmie co szeregowi).
+	var r := Rect2(-SPRITE_WORLD * 0.5, -SPRITE_WORLD * 0.5, SPRITE_WORLD, SPRITE_WORLD)
+	draw_set_transform(p, _sa, Vector2(1.0, -1.0))
+	if kind == "inf" and _si >= 0 and _si < s_vel.size() and s_vel[_si].length() > 3.5:
+		var q := int(fposmod(_step[_si] if _si < _step.size() else battle.sim_time * 0.9, 1.0) * 4.0)
+		if q == 0 or q == 2:
+			var lt: Texture2D = sprite_tex.get(sprite_key() + ("#lg1" if q == 0 else "#lg2"))
+			if lt != null:
+				draw_texture_rect(lt, r, false)
+	draw_texture_rect(t, r, false)
 	draw_set_transform(Vector2.ZERO)
 
 
 func _draw_standard(fp: Vector2, tex: Texture2D) -> void:
-	var S := SPRITE_WORLD
+	## Chorąży i sztandar: drzewce stoi pionowo nad jego dłonią, płachta (tekstura flagi narodowej z frędzlą)
+	## faluje na wietrze i rzuca cień na ziemię; na szczycie orzeł (Francja) albo złocony grot.
 	var cav := kind == "cav"
-	if kind == "inf":
-		tex = sprite_tex.get(sprite_key() + "#col", tex)   # chorąży bez muszkietu, z drzewcem w dłoniach
-	if tex != null:
-		draw_set_transform(fp, facing, Vector2(1.0, -1.0))   # sprite odwrócony w osi Y (QuadMesh)
-		draw_texture_rect(tex, Rect2(-S * 0.5, -S * 0.5, S, S), false)
-		draw_set_transform(Vector2.ZERO)
-	if _flag_down > 0.0:
-		# chorąży padł: sztandar leży na ziemi, aż ktoś go podniesie
-		var d := Vector2.from_angle(facing + 2.2)
-		draw_line(fp, fp + d * 13.0, Color(0.25, 0.17, 0.09), 1.0)
-		_flag_cloth_wind(fp + d * 12.0, d, 7.0, 5.0, 0.0)   # płachta leży płasko na ziemi
-		return
-	# Sztandar jak w menu: pikselowa flaga narodowa (proporcje 2:1) falująca kratka po kratce,
-	# na pionowym drzewcu nad chorążym, z grotem/orłem na szczycie.
-	var fwd := forward()
-	var hand := fp + fwd * 1.0 + fwd.orthogonal() * 1.2
-	var plen := 13.0 if cav else 15.0
+	var ct: Texture2D = sprite_tex.get(sprite_key() + "#col", tex)   # chorąży bez broni, z drzewcem w dłoniach
+	if ct != null:
+		_blit_staff(fp, ct)
+	var fwd := Vector2.from_angle(_sa)
+	var rt := Vector2(-fwd.y, fwd.x)
+	var ho := CAV_COLOUR_HAND if cav else COLOUR_HAND
+	var hand := fp + rt * ho.x + fwd * ho.y
+	var nat := Battle.nation(team)
+	var plen := 14.5 if cav else 16.5
+	var w := 9.5 if cav else 12.0
+	var h := 6.2 if cav else 7.6
 	var top := hand + Vector2(0.0, -plen)
-	draw_line(hand + Vector2(0.6, 0.8), top + Vector2(0.6, 0.8), Color(0, 0, 0, 0.22), 0.9)   # cień
-	draw_line(hand, top, Color(0.16, 0.10, 0.05), 0.9)
-	var nat := Battle.nation(team)
+	var t := battle.sim_time * 2.6 + float(net_id) * 0.9
+	# cień drzewca i płachty na ziemi (światło z lewej-góry)
+	var sh := Vector2(plen * 0.40, plen * 0.28)
+	var sc := Color(0, 0, 0, 0.15)
+	draw_line(hand, hand + sh, sc, 0.8)
+	var s0 := hand + sh
+	var s1 := s0 - sh * (h / plen)
+	var sw := Vector2(w * 0.92, sin(t - 4.0) * 0.5)
+	draw_primitive(PackedVector2Array([s0, s0 + sw, s1 + sw, s1]), PackedColorArray([sc, sc, sc, sc]), PackedVector2Array())
+	# drzewce
+	var wood := Color(0.36, 0.23, 0.11)
+	draw_line(hand, top, OL, 1.0)
+	draw_line(hand, top, wood, 0.58)
+	draw_line(hand + Vector2(-0.14, 0.0), top + Vector2(-0.14, 0.0), wood.lightened(0.28), 0.16)
+	_flag_mesh(top + Vector2(0.3, 0.3), Vector2.RIGHT, Vector2.DOWN, w, h, t, 1.0, _flag_tex(nat, cav))
+	# sznury z chwastami pod głowicą
+	var cord := GOLD if nat != 0 else Color(0.85, 0.14, 0.14)
+	for k in 2:
+		var ce := top + Vector2(-0.9 - 0.9 * k + sin(t * 0.8 + k) * 0.25, 2.6 + 1.1 * k)
+		draw_line(top + Vector2(0.0, 0.3), ce, OL, 0.5)
+		draw_line(top + Vector2(0.0, 0.3), ce, cord if k == 0 else GOLD, 0.26)
+		draw_circle(ce, 0.42, OL)
+		draw_circle(ce, 0.28, GOLD)
+	# głowica
+	var gd := GOLD.darkened(0.55)
+	var e3 := PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
 	if nat == 0:
-		draw_rect(Rect2(top + Vector2(-1.2, -2.0), Vector2(2.4, 1.8)), Color(0.92, 0.75, 0.28))   # orzeł
+		# orzeł cesarski na cokole
+		draw_rect(Rect2(top + Vector2(-1.15, -0.75), Vector2(2.3, 0.85)), gd)
+		draw_rect(Rect2(top + Vector2(-0.95, -0.6), Vector2(1.9, 0.5)), GOLD)
+		for pass_k in 2:
+			var c := gd if pass_k == 0 else GOLD
+			var g := 0.2 if pass_k == 0 else 0.0
+			var c3 := PackedColorArray([c, c, c])
+			for sg in [-1.0, 1.0]:
+				draw_primitive(PackedVector2Array([top + Vector2(0.1 * sg, -0.7 + g), top + Vector2((1.75 + g) * sg, -2.75 - g), top + Vector2(0.25 * sg, -2.3 - g)]), c3, e3)
+				draw_primitive(PackedVector2Array([top + Vector2(0.1 * sg, -0.7 + g), top + Vector2((1.75 + g) * sg, -2.75 - g), top + Vector2((1.25 + g) * sg, -1.2 + g)]), c3, e3)
+			draw_circle(top + Vector2(0.0, -1.55), 0.62 + g, c)
+			draw_circle(top + Vector2(0.28, -2.4), 0.4 + g, c)
+		draw_circle(top + Vector2(-0.15, -1.7), 0.22, Color(1.0, 0.96, 0.75))
 	else:
-		draw_rect(Rect2(top + Vector2(-0.5, -1.8), Vector2(1.0, 1.8)), Color(0.86, 0.82, 0.62))   # grot
-	var w := 9.0 if cav else 11.0
-	_pixel_standard(top + Vector2(0.45, 0.2), w, w * 0.5, battle.sim_time * 2.6 + float(net_id) * 0.9, nat, cav)
+		for pass_k in 2:
+			var c := gd if pass_k == 0 else GOLD
+			var g := 0.2 if pass_k == 0 else 0.0
+			var c3 := PackedColorArray([c, c, c])
+			draw_primitive(PackedVector2Array([top + Vector2(0.0, -2.9 - g), top + Vector2(0.62 + g, -1.3), top + Vector2(-0.62 - g, -1.3)]), c3, e3)
+			draw_primitive(PackedVector2Array([top + Vector2(0.0, -0.4 + g), top + Vector2(0.62 + g, -1.3), top + Vector2(-0.62 - g, -1.3)]), c3, e3)
+			draw_circle(top + Vector2(0.0, -0.3), 0.45 + g, c)
+		draw_line(top + Vector2(-0.12, -2.5), top + Vector2(-0.12, -0.9), Color(1.0, 0.96, 0.75), 0.14)
 
 
-func _pixel_standard(o: Vector2, w: float, h: float, t: float, nat: int, swallow: bool) -> void:
-	## Kratki ułożone równo (piksele), fala przesuwa kolumny o całe kratki, cieniowanie progowe.
-	const C := 16
-	const R := 8
-	var cw := w / C
-	var ch := h / R
-	for c in C:
-		var u := (c + 0.5) / C
-		var ph := t - u * 7.0
-		var dy := roundf(sin(ph) * 1.4 * u / ch) * ch
-		var shade := 1.0 + roundf(cos(ph) * u * 2.0) * 0.08
-		for r in R:
-			var v := (r + 0.5) / R
-			if swallow and c >= C - 4 and absf(v - 0.5) < 0.09 * float(c - C + 5):
-				continue   # jaskółczy ogon proporca jazdy
-			var col := _flag_color(nat, u, v)
-			draw_rect(Rect2(Vector2(o.x + c * cw, o.y + r * ch + dy), Vector2(cw + 0.05, ch + 0.05)), Color(col * shade, 1.0))
+static var _flag_texs := {}
 
 
-func _flag_cloth_wind(top: Vector2, wind: Vector2, w: float, h: float, t: float) -> void:
-	## Płachta jako siatka: krawędź przy drzewcu nieruchoma, wolny koniec faluje mocniej i lekko opada.
-	var nat := Battle.nation(team)
-	const C := 9
-	const R := 6
-	var down := Vector2.DOWN
-	var across := wind.orthogonal()
-	var verts := PackedVector2Array()
-	verts.resize((C + 1) * (R + 1))
-	for c in C + 1:
+static func _flag_tex(nat: int, swallow: bool) -> Texture2D:
+	## Tekstura sztandaru nacji (raz na grę): barwy narodowe w wysokiej rozdzielczości, ciemny obrys, tunel na
+	## drzewce, złota frędzla (Francja i proporce jazdy) albo obrębek; proporzec jazdy ma jaskółczy ogon.
+	var key := nat * 2 + int(swallow)
+	if _flag_texs.has(key):
+		return _flag_texs[key]
+	const W := 96
+	const H := 60
+	const NOTCH := 30.0
+	var img := Image.create(W, H, false, Image.FORMAT_RGBA8)
+	var fringe := nat == 0 or swallow
+	var gold := Color(0.93, 0.76, 0.28)
+	var kn := (H * 0.5 * 0.8) / NOTCH
+	for y in H:
+		for x in W:
+			var d_free := minf(float(y), minf(float(H - 1 - y), float(W - 1 - x)))
+			if swallow:
+				d_free = minf(d_free, (absf(y - (H - 1) * 0.5) - (x - (W - 1 - NOTCH)) * kn) / sqrt(1.0 + kn * kn))
+			var d := minf(d_free, float(x))
+			if d < 0.0:
+				continue
+			var col: Color
+			if d < 1.5:
+				col = Color(0.07, 0.06, 0.09)
+			elif fringe and d_free < 5.0:
+				col = gold if ((x + y) >> 1) % 2 == 0 else gold.darkened(0.3)
+			else:
+				var u := clampf((x - 1.5) / (W - 7.0), 0.0, 0.999)
+				var v := clampf((y - 5.0) / (H - 10.0), 0.0, 0.999)
+				col = _flag_color(nat, u, v)
+				if nat == 0 and _eagle_at(0.5 + (u - 0.5) * 1.75, 0.5 + (v - 0.5) * 2.35):
+					col = gold.darkened(0.08)   # złoty orzeł cesarski na białym polu
+				if not fringe and d_free < 3.5:
+					col = col.darkened(0.22)    # obrębek
+				if x < 6:
+					col = col.darkened(0.2)     # tunel na drzewce
+			img.set_pixel(x, y, col)
+	img.generate_mipmaps()
+	var tx := ImageTexture.create_from_image(img)
+	_flag_texs[key] = tx
+	return tx
+
+
+func _flag_mesh(o: Vector2, ax: Vector2, ay: Vector2, w: float, h: float, t: float, amp: float, ftex: Texture2D) -> void:
+	## Płachta jako pas czworokątów z teksturą: przy drzewcu nieruchoma, ku wolnemu końcowi faluje coraz mocniej
+	## i lekko opada; fałdy cieniowane kolorem wierzchołków (płynnie, bez kratki).
+	const C := 14
+	var p_top := o
+	var p_bot := o + ay * h
+	var p_col := Color(0.86, 0.86, 0.86)
+	for c in range(1, C + 1):
 		var u := float(c) / C
-		var ripple := sin(t - u * 5.0) * 1.1 * u
-		for r in R + 1:
-			var v := float(r) / R
-			verts[c * (R + 1) + r] = top + wind * (u * w) + down * (v * h + u * u * 0.9) + across * ripple * (0.6 + 0.4 * v)
-	var fringe := Color(0.93, 0.76, 0.28)
-	for c in C:
-		var u := (c + 0.5) / C
-		var slope := cos(t - u * 5.0) * u
-		var shade := 1.0 + clampf(roundf(slope * 2.0) * 0.1, -0.22, 0.16)   # progi jasności (pixel-art)
-		for r in R:
-			var v := (r + 0.5) / R
-			var col := _flag_color(nat, u, v)
-			if c == C - 1 and nat == 0:
-				col = fringe if r % 2 == 0 else fringe.darkened(0.2)
-			var i0 := c * (R + 1) + r
-			var quad := PackedVector2Array([verts[i0], verts[i0 + R + 1], verts[i0 + R + 2], verts[i0 + 1]])
-			var qc := Color(col * shade, 1.0)
-			draw_primitive(quad, PackedColorArray([qc, qc, qc, qc]), PackedVector2Array())   # bez triangulacji (zgniecione fałdy nie sypią błędami)
-	# delikatnie ciemniejsza krawędź przy drzewcu (cień fałdy), bez ramki dookoła
-	draw_line(verts[0], verts[R], Color(0, 0, 0, 0.25), 0.5)
+		var ph := t - u * 6.5
+		var k := minf(u * 2.2, 1.0) * amp
+		var top := o + ax * (u * w * 0.95 + cos(ph) * 0.22 * k) + ay * (sin(ph) * 0.6 * k + u * u * 1.0 * amp)
+		var bot := top + ay * (h * (1.0 - 0.05 * u * amp)) + ax * ((sin(ph + 0.9) * 0.4 - u * 0.7) * k)
+		var s := 1.0 + cos(ph) * 0.2 * k
+		var col := Color(s, s, s)
+		var u0 := float(c - 1) / C
+		draw_primitive(PackedVector2Array([p_top, top, bot, p_bot]), PackedColorArray([p_col, col, col, p_col]),
+			PackedVector2Array([Vector2(u0, 0.0), Vector2(u, 0.0), Vector2(u, 1.0), Vector2(u0, 1.0)]), ftex)
+		p_top = top
+		p_bot = bot
+		p_col = col
 
 
 const EAGLE := [
@@ -3941,9 +4212,9 @@ func _legs(p: Vector2, dir: Vector2, st: Dictionary, stride: float, sc := 1.0) -
 
 func _stride() -> float:
 	## Faza kroku dla wypalanej pozy: 4/7 = lewa noga w przód, 5/8 = prawa.
-	if bake_pose == 4 or bake_pose == 7:
+	if bake_pose == 4 or bake_pose == 7 or bake_pose == 20:
 		return 1.0
-	if bake_pose == 5 or bake_pose == 8:
+	if bake_pose == 5 or bake_pose == 8 or bake_pose == 21:
 		return -1.0
 	return 0.0
 
@@ -4163,6 +4434,8 @@ func _figure(p: Vector2, dir: Vector2, st: Dictionary, jit: Vector2, sc := 1.0, 
 			_ci(hc + _fR * 1.0 + _fF * 0.5, 0.42, Color(0.85, 0.15, 0.12))
 			_ci(hc + _fR * 1.0 + _fF * 0.5, 0.26, WHITE_BELT)
 			_ci(hc + _fR * 1.0 + _fF * 0.5, 0.12, Color(0.15, 0.25, 0.6))
+		"none":
+			pass   # nakrycie głowy dorysowuje wołający (bikorn oficera)
 		"round":
 			var rc: Color = st.get("round_col", Color(0.22, 0.17, 0.12))   # kapelusz okrągły / turban
 			_ci(hc, 1.85, OL)
@@ -4260,7 +4533,7 @@ func _draw_bake() -> void:
 		match bake_pose:
 			10: _draw_gun(Vector2.ZERO, Vector2.RIGHT)
 			11, 12: _draw_team(Vector2(-_team_off(_art_pairs()), 0.0), Vector2.RIGHT, _art_pairs(), bake_pose - 11, st)
-			13: _horse_top(Vector2(-0.5, 0.0), Vector2.RIGHT, HORSE_COLORS[0])
+			13: _horse_top(Vector2(-0.5, 0.0), Vector2.RIGHT, HORSE_COATS[0][0], HORSE_COATS[0][1])
 		return
 	match kind:
 		"cav":
@@ -4280,41 +4553,66 @@ func _draw_sprites(tex: Texture2D) -> void:
 	if _quad_mesh == null:
 		_quad_mesh = QuadMesh.new()
 		_quad_mesh.size = Vector2(1, 1)
-	const POSES := 9
+	const NPOSE := 9
+	# Jazda: koń i jeździec to dwa sprite'y. Konie (maść x klatka chodu) są wspólne dla wszystkich pułków,
+	# więc maści i chody nie mnożą tekstur każdego typu jazdy; jeździec z czaprakiem leży na wierzchu.
+	var horse := kind == "cav" and sprite_tex.has("horse#0~0")
+	var nh := HORSE_COATS.size() * HORSE_FRAMES if horse else 0
+	var POSES := nh + NPOSE
 	var texs: Array = []
 	var groups: Array = []
 	var sk := sprite_key()
-	for g in POSES:
+	if horse and _horse_texs.size() != nh:
+		_horse_texs.clear()
+		for g in nh:
+			_horse_texs.append(sprite_tex.get("horse#%d~%d" % [g % HORSE_FRAMES, g / HORSE_FRAMES], tex))
+	for g in nh:
+		texs.append(_horse_texs[g])
+		groups.append(PackedInt32Array())
+	for g in NPOSE:
 		texs.append(sprite_tex.get(sk + String(Battle.POSE_SUFFIX[g]), tex) if g > 0 else tex)
 		groups.append(PackedInt32Array())
 	var inf := kind == "inf"
 	var t := battle.sim_time
+	var plain := kind == "art" or s_role.size() != n
+	var fdt := 0.0 if battle.paused else clampf(get_process_delta_time(), 0.0, 0.1) * battle.time_scale
+	if horse and _gait_sp.size() != n:
+		_gait_sp.resize(n)
+		_gait_acc.resize(n)
 	for i in n:
-		groups[_anim_pose(i, t)].append(i)
+		if plain or s_role[i] == 0:   # sztab ma własne sprite'y (rysowane osobno, w tym samym miejscu szyku)
+			if horse:
+				groups[nh].append(i)
+				groups[coat_of(i) * HORSE_FRAMES + _horse_frame(i, fdt)].append(i)
+			else:
+				groups[nh + _anim_pose(i, t)].append(i)
 	var S := SPRITE_WORLD
 	var posed := kind == "art" and _pose_pos.size() == n
-	var horse := kind == "cav"
+	var big_horse := 1.1 if base_key == "cuirassiers" or base_key == "dragoons" else 1.0
 	while _mms.size() < POSES:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_2D
-		mm.use_colors = true
-		mm.mesh = _quad_mesh
-		_mms.append(mm)
+		_mms.append(null)
 		_mm_bufs.append(PackedFloat32Array())
 	for g in POSES:
 		var idx: PackedInt32Array = groups[g]
-		var mm: MultiMesh = _mms[g]
 		if idx.is_empty():
 			continue
+		if _mms[g] == null:
+			var nm := MultiMesh.new()
+			nm.transform_format = MultiMesh.TRANSFORM_2D
+			nm.use_colors = true
+			nm.mesh = _quad_mesh
+			_mms[g] = nm
+		var mm: MultiMesh = _mms[g]
 		if mm.instance_count != idx.size():
 			mm.instance_count = idx.size()
 			_mm_bufs[g].resize(idx.size() * 12)
 		var buf: PackedFloat32Array = _mm_bufs[g]
+		var Sg := S * (big_horse if g < nh else 1.0)   # ciężka jazda: większe konie (ten sam sprite, większy kwadrat)
 		var k := 0
 		for i in idx:
 			var a := _pose_aim[i] if posed else s_aim[i]
-			var c := cos(a) * S
-			var sn := sin(a) * S
+			var c := cos(a) * Sg
+			var sn := sin(a) * Sg
 			var p := _pose_pos[i] if posed else s_pos[i]
 			if horse:
 				p += Vector2(cos(a), sin(a)) * 3.0   # koń obraca się na zadzie, nie wokół środka
@@ -4335,6 +4633,61 @@ func _draw_sprites(tex: Texture2D) -> void:
 		_mm_bufs[g] = buf
 		mm.buffer = buf
 		draw_multimesh(mm, texs[g])
+
+
+# --- chody konia. Klatki sprite'a: 0 stoi; 1-4 stęp; 5-8 kłus; 9-12 galop; 13 hamowanie; 14 ruszanie z miejsca.
+const HORSE_FRAMES := 15
+static var _horse_texs: Array = []
+var _gait_sp := PackedFloat32Array()    # prędkość konia w poprzedniej klatce (do wykrycia ruszania i hamowania)
+var _gait_acc := PackedFloat32Array()   # wygładzone przyspieszenie
+
+
+static func gait_reach(frame: int) -> Array:
+	## Wysięg czterech nóg w danej klatce chodu: [lewa przednia, prawa przednia, lewa zadnia, prawa zadnia],
+	## +1 = kopyto daleko z przodu, -1 = daleko z tyłu. Kolejność stawiania nóg jak u prawdziwego konia:
+	## stęp - cztery takty (lewa zadnia, lewa przednia, prawa zadnia, prawa przednia), krótki krok;
+	## kłus - dwa takty, nogi po przekątnej razem; galop - zadnie jedna po drugiej, potem przednie
+	## (prowadząca ostatnia), na końcu chwila zawieszenia z nogami zebranymi pod kłodą.
+	if frame <= 0:
+		return []
+	if frame == 13:
+		return [0.95, 0.8, 0.7, 0.85]      # hamowanie: przednie zaparte w przód, zad podsiada
+	if frame == 14:
+		return [0.2, 0.5, -1.0, -0.85]     # ruszanie: odbicie z zadu
+	var g := (frame - 1) / 4
+	var t := float((frame - 1) % 4) / 4.0 + 0.06
+	var amp: float = [0.5, 0.78, 1.0][g]
+	var stance: float = [0.62, 0.5, 0.32][g]      # jaką część cyklu noga stoi na ziemi (im szybszy chód, tym krócej)
+	var offs: Array = [[0.25, 0.75, 0.0, 0.5], [0.0, 0.5, 0.5, 0.0], [0.38, 0.5, 0.0, 0.12]][g]
+	var out := []
+	for k in 4:
+		var u := fposmod(t - float(offs[k]), 1.0)
+		# podparcie: kopyto stoi, ciało przejeżdża nad nim (liniowo w tył); przeniesienie: noga wraca w przód łukiem
+		var r := (1.0 - 2.0 * u / stance) if u < stance else (-1.0 + 2.0 * smoothstep(0.0, 1.0, (u - stance) / (1.0 - stance)))
+		out.append(r * amp)
+	return out
+
+
+func _horse_frame(i: int, fdt: float) -> int:
+	## Klatka chodu konia: chód wg prędkości (stęp, kłus, galop), faza z przebytej drogi; gwałtowne ruszanie
+	## i hamowanie mają własne pozy.
+	var sp := s_vel[i].length()
+	if fdt > 0.0:
+		var acc := (sp - _gait_sp[i]) / fdt
+		_gait_acc[i] = lerpf(_gait_acc[i], acc, clampf(fdt * 9.0, 0.0, 1.0))
+		_gait_sp[i] = sp
+	if sp < 2.0:
+		return 0
+	var q := sp / maxf(walk_speed, 1.0)
+	if _gait_acc[i] < -16.0 and sp > 7.0:
+		return 13
+	if _gait_acc[i] > 20.0 and q < 0.8:
+		return 14
+	var ph := fposmod(_step[i] if i < _step.size() else battle.sim_time * 0.9 + s_jit[i].y, 1.0)
+	var gait := 0 if q < 0.72 else (1 if q < 1.3 else 2)
+	if gait == 0:
+		ph = fposmod(ph * 2.0, 1.0)   # stęp: krótki krok, dwa cykle na długość skoku galopu
+	return 1 + gait * 4 + mini(int(ph * 4.0), 3)
 
 
 var _mms: Array = []
@@ -4382,6 +4735,9 @@ func _reload_pose(i: int, t: float) -> int:
 	return 2 if ph < 0.45 else 1              # ubijanie: stempel w górę i w dół
 
 
+var bake_gait := 0    # wypalanie konia: klatka chodu (patrz gait_reach)
+var bake_part := 0    # wypalanie jazdy: 0 = koń z jeźdźcem (sztab), 1 = sam koń, 2 = sam jeździec z czaprakiem
+var bake_coat := -1   # wypalanie jazdy: numer maści konia (HORSE_COATS), -1 = domyślna
 var bake_pose := 0   # wypalanie: 0 = gotowy, 1 = ładuje (stempel w lufie), 2 = ubija (stempel w górze)
 
 
@@ -4440,89 +4796,346 @@ func _soft_shadow(c: Vector2, r: float) -> void:
 		_dc(c, r * (1.0 - float(k) * 0.085), Color(0, 0, 0, 0.032))
 
 
-func _drum_top(c: Vector2, r: float, hoop: Color) -> void:
-	## Werbel z góry, lekko przechylony na udzie: obrys, obręcz w barwie wyłogów, mosiężne napinacze, jasna skóra.
+const GOLD := Color(0.96, 0.80, 0.32)
+const COLOUR_HAND := Vector2(0.1, 1.6)        # chorąży pieszy: gdzie stoi drzewce (w prawo, w przód od środka postaci)
+const CAV_COLOUR_HAND := Vector2(2.0, 0.5)    # chorąży konny: drzewce przy prawym strzemieniu
+
+
+func _rad(a: float) -> Vector2:
+	## Wektor jednostkowy w układzie postaci (kąt 0 = w prawo żołnierza, PI/2 = w przód).
+	return _fR * cos(a) + _fF * sin(a)
+
+
+func _drum_side(c: Vector2, r: float, hoop: Color) -> void:
+	## Werbel przechylony na udzie: z góry widać skórę z obręczą, a za nią mosiężny korpus ze sznurem naciągowym
+	## (zygzak) i dolną obręcz.
 	_lay = LY_WEAPON
-	_ci(c + _fR * 0.25 - _fF * 0.2, r + 0.35, OL)
-	_ci(c + _fR * 0.2 - _fF * 0.16, r + 0.1, BRASS.darkened(0.25))       # widoczny skraj mosiężnego korpusu
-	_ci(c, r + 0.22, OL)
+	var off := _fF * 0.95 - _fR * 0.45
+	var far := c + off
+	var a0 := atan2(0.95, -0.45)
+	_cap(c, far, OL, (r + 0.3) * 2.0)
+	_ci(far, r + 0.06, hoop.darkened(0.3))                                  # dolna obręcz
+	_cap(c + off * 0.1, c + off * 0.78, BRASS.darkened(0.18), r * 2.0)      # korpus
+	var prev := Vector2.ZERO
+	for k in 9:                                                            # połysk blachy wzdłuż korpusu
+		var z := c + off * 0.5 + _rad(a0 + (float(k) / 8.0 - 0.5) * 1.5) * r * 0.98
+		if k > 0:
+			_ln(prev, z, BRASS.lightened(0.3), 0.2)
+		prev = z
+	for k in 8:                                                            # sznur naciągowy
+		var a := a0 + (float(k) / 7.0 - 0.5) * 2.5
+		var n0 := c + off * 0.12 + _rad(a) * r
+		var f0 := c + off * 0.82 + _rad(a + 0.17) * r
+		var f1 := c + off * 0.82 + _rad(a - 0.17) * r
+		_ln(n0, f0, WHITE_BELT, 0.1)
+		_ln(n0, f1, WHITE_BELT, 0.1)
+	_ci(c, r + 0.24, OL)
 	_ci(c, r, hoop)
-	for k in 8:
-		var a := float(k) / 8.0 * TAU
-		_ci(c + (_fR * cos(a) + _fF * sin(a)) * (r - 0.12), 0.16, BRASS)    # napinacze
-	_ci(c, r * 0.78, Color(0.90, 0.86, 0.74))
-	_ci(c - _fR * r * 0.22 + _fF * r * 0.22, r * 0.38, Color(0.98, 0.96, 0.9))   # odblask na skórze
+	for k in 12:                                                           # malowane trójkąty na obręczy i haki
+		var a := float(k) / 12.0 * TAU
+		_ci(c + _rad(a) * (r - 0.14), 0.15, WHITE_BELT if k % 2 == 0 else BRASS)
+	_ci(c, r * 0.8, Color(0.74, 0.69, 0.57))
+	_ci(c, r * 0.72, Color(0.91, 0.87, 0.76))
+	_ci(c - _fR * r * 0.16 + _fF * r * 0.16, r * 0.46, Color(0.97, 0.95, 0.88))   # odblask na skórze
+
+
+func _stick(hand: Vector2, tip: Vector2, lit: bool) -> void:
+	## Pałka dobosza: toczone drewno zwężające się ku główce.
+	_lay = LY_HIGH
+	var wood := Color(0.42, 0.27, 0.13).lightened(0.16 if lit else 0.0)
+	var butt := hand - (tip - hand).normalized() * 0.45 * _fs
+	_tp(butt, tip, 0.46, 0.32, OL)
+	_tp(butt, tip, 0.26, 0.14, wood)
+	_ci(tip, 0.25, OL)
+	_ci(tip, 0.16, wood.lightened(0.35))
+
+
+func _sword(hand: Vector2, tip: Vector2, lay: int, curve := 0.0) -> void:
+	## Szpada / szabla oficera: klinga zwężająca się ku sztychowi ze zbroczem, złocony jelec, rękojeść z głowicą.
+	_lay = lay
+	var d := (tip - hand).normalized()
+	var n := Vector2(-d.y, d.x) * _fs
+	var steel := Color(0.80, 0.81, 0.87)
+	var g := hand + d * 0.42 * _fs
+	var mid := g.lerp(tip, 0.55) + n * curve
+	_tp(g, mid, 0.64, 0.52, OL, true)
+	_tp(mid, tip, 0.52, 0.22, OL)
+	_tp(g, mid, 0.36, 0.27, steel, true)
+	_tp(mid, tip, 0.27, 0.07, steel)
+	_ln(g + d * 0.3 * _fs, mid, Color(0.97, 0.98, 1.0), 0.09)
+	_ln(mid, tip - d * 0.6 * _fs, Color(0.97, 0.98, 1.0), 0.07)
+	var pm := hand - d * 0.5 * _fs
+	_cap(hand, pm, OL, 0.5)
+	_cap(hand, pm, Color(0.13, 0.11, 0.10), 0.26)
+	_ci(pm, 0.3, OL)
+	_ci(pm, 0.2, GOLD)
+	_cap(g - n * 0.5, g + n * 0.5, OL, 0.5)
+	_cap(g - n * 0.44, g + n * 0.44, GOLD, 0.27)
+	_ci(g - n * 0.44, 0.1, Color(1.0, 0.96, 0.75))
+
+
+func _gold_epaulettes(x: float) -> void:
+	## Złote epolety oficerskie z bulionami (frędzle rozłożone wachlarzem na ramieniu).
+	_lay = LY_HIGH
+	for sg in [-1.0, 1.0]:
+		var e: Vector2 = _v(x * sg, 0.0)
+		for pass_k in 2:
+			for k in range(-4, 5):
+				var ang := float(k) * 0.3
+				var q: Vector2 = e + _fR * 0.95 * sg * cos(ang) + _fF * 0.95 * sin(ang)
+				if pass_k == 0:
+					_cap(e + _fR * 0.2 * sg, q, OL, 0.36)
+				else:
+					_cap(e + _fR * 0.2 * sg, q, GOLD.darkened(0.2) if k % 2 != 0 else GOLD, 0.18)
+		_cap(_v((x - 1.0) * sg, 0.0), _v((x - 0.05) * sg, 0.0), OL, 1.0)
+		_cap(_v((x - 1.0) * sg, 0.0), _v((x - 0.05) * sg, 0.0), GOLD, 0.7)
+		_ci(e - _fR * 0.1 * sg, 0.64, OL)
+		_ci(e - _fR * 0.1 * sg, 0.5, GOLD.lightened(0.15))
+		_ci(e - _fR * 0.25 + _fF * 0.15, 0.2, Color(1.0, 0.96, 0.75))
+
+
+func _gloves(hands: Array) -> void:
+	_lay = LY_ARMS
+	for hnd in hands:
+		_ci(hnd, 0.5, OL)
+		_ci(hnd, 0.36, Color(0.96, 0.95, 0.90))
+
+
+func _wings(st: Dictionary, lace: Color) -> void:
+	## "Jaskółcze gniazda" doboszy: półkoliste naramienniki w barwie wyłogów z galonem.
+	_lay = LY_HIGH
+	var fc: Color = st["facing"]
+	for sg in [-1.0, 1.0]:
+		_cap(_v(2.5 * sg, -0.5), _v(2.5 * sg, 0.5), OL, 1.4)
+		_cap(_v(2.5 * sg, -0.5), _v(2.5 * sg, 0.5), fc, 1.08)
+		for f in [-0.62, 0.0, 0.62]:
+			_ln(_v(2.02 * sg, f), _v(3.0 * sg, f), lace, 0.17)
+		_ln(_v(3.02 * sg, -0.55), _v(3.02 * sg, 0.55), lace, 0.14)
+
+
+func _drummer_style(st: Dictionary) -> Dictionary:
+	## Mundur dobosza: Francja - zielona liberia cesarska z żółtym galonem, Wielka Brytania - barwy odwrócone
+	## (kurtka w kolorze wyłogów pułku), pozostali - mundur pułku z "jaskółczymi gniazdami".
+	var sd := st.duplicate()
+	var nat := Battle.nation(team)
+	var facing: Color = st["facing"]
+	sd["lace"] = WHITE_BELT
+	sd["hoop"] = facing if minf(facing.r, minf(facing.g, facing.b)) < 0.7 else Color(0.75, 0.15, 0.15)
+	if st["civil"]:
+		return sd
+	if nat == 0:
+		sd["coat"] = Color(0.17, 0.40, 0.22)
+		sd["facing"] = Color(0.80, 0.14, 0.14)
+		sd["lace"] = Color(0.95, 0.82, 0.30)
+		sd["hoop"] = Color(0.14, 0.22, 0.60)
+	elif nat == 1:
+		if minf(facing.r, minf(facing.g, facing.b)) < 0.7 and (st["coat"] as Color).r > 0.5:
+			sd["coat"] = facing
+			sd["facing"] = st["coat"]
+		sd["hoop"] = Color(0.75, 0.13, 0.13)
+	return sd
+
+
+func _bicorne(hc: Vector2, plume: Color) -> void:
+	## Bikorn oficera noszony wzdłuż ("en colonne"): dwa ronda złożone w wąską soczewkę od czoła po kark, główka,
+	## złote chwasty w rogach, kokarda narodowa z pętlą galonu na prawym rondzie i pompon / kita.
+	_lay = LY_HAT
+	var felt := Color(0.07, 0.06, 0.07)
+	var la := _fF
+	var sa := _fR
+	var ring: Array = []
+	var ring_o: Array = []
+	for k in 28:
+		var a := float(k) / 28.0 * TAU
+		var cx := cos(a)
+		var pinch := 1.0 - 0.5 * cx * cx * cx * cx
+		ring.append(hc + la * (2.3 * cx) + sa * (0.95 * sin(a) * pinch))
+		ring_o.append(hc + la * (2.53 * cx) + sa * (1.17 * sin(a) * pinch))
+	_pg(ring_o, OL)
+	_pg(ring, felt.lightened(0.07))
+	for sg in [-1.0, 1.0]:
+		_ln(hc + la * 2.1 * sg, hc + la * 1.0 * sg, felt.darkened(0.5), 0.14)         # złożenie rond
+		_ln(hc + la * 2.05 * sg - sa * 0.22, hc + la * 1.1 * sg - sa * 0.55, felt.lightened(0.2), 0.1)
+		_ci(hc + la * 2.35 * sg, 0.3, OL)
+		_ci(hc + la * 2.35 * sg, 0.19, GOLD)                                          # chwasty w rogach
+	_ci(hc, 1.14, OL)
+	_ci(hc, 1.0, felt.lightened(0.15))
+	_ci(hc - sa * 0.25 + la * 0.25, 0.5, felt.lightened(0.27))
+	var cock: Array = [[WHITE_BELT, Color(0.85, 0.15, 0.12), Color(0.15, 0.25, 0.6)],
+		[Color(0.2, 0.2, 0.22), Color(0.1, 0.1, 0.12), GOLD],
+		[Color(0.95, 0.8, 0.15), Color(0.08, 0.08, 0.08), Color(0.95, 0.8, 0.15)],
+		[WHITE_BELT, Color(0.92, 0.5, 0.1), Color(0.08, 0.08, 0.08)],
+		[WHITE_BELT, Color(0.08, 0.08, 0.08), WHITE_BELT]][clampi(Battle.nation(team), 0, 4)]
+	var cz := hc + sa * 0.72 + la * 0.95
+	_ln(cz, cz - la * 0.9 - sa * 0.1, GOLD, 0.16)                                      # pętla galonu
+	_ci(cz, 0.46, OL)
+	_ci(cz, 0.37, cock[0])
+	_ci(cz, 0.25, cock[1])
+	_ci(cz, 0.12, cock[2])
+	_plume(hc + la * 1.55 - sa * 0.1, 0.46, plume)
 
 
 func _staff_one(p: Vector2, dir: Vector2, st: Dictionary, j: Vector2) -> void:
 	## Sztab pułku w tym samym stylu co szeregowi: dobosz (14-16), oficer (17-18), chorąży (19).
 	_soft_shadow(p - dir * 0.8, 5.0)
-	_legs(p, dir, st, _stride())
 	_frame(p, dir)
-	var steel := Color(0.80, 0.81, 0.87)
-	var wood := Color(0.40, 0.26, 0.13)
 	if bake_pose <= 16:
 		# dobosz: werbel przed lewym udem na pasie przez prawe ramię, pałki w obu dłoniach
-		var dc := _v(-0.95, 2.75)
-		var facing: Color = st["facing"]
-		_drum_top(dc, 1.6, facing if facing.get_luminance() < 0.85 else Color(0.75, 0.15, 0.15))
-		_lay = LY_WEAPON
-		_ln(dc + _fR * 1.2 - _fF * 0.6, _v(1.75, -0.4), OL, 0.5)
-		_ln(dc + _fR * 1.2 - _fF * 0.6, _v(1.75, -0.4), WHITE_BELT, 0.3)            # pas bębna
-		var lh := _v(-1.95, 1.6)
-		var rh := _v(0.45, 1.75)
-		_figure(p, dir, st, j, 1.0, lh, rh)
-		var tips := [dc + _fR * -0.45 + _fF * 0.15, dc + _fR * 0.5 + _fF * -0.05]
+		var sd := _drummer_style(st)
+		var dc := _v(-1.15, 2.75)
+		_drum_side(dc, 1.6, sd["hoop"])
+		var lh := _v(-2.1, 1.45)
+		var rh := _v(0.5, 1.7)
+		_figure(p, dir, sd, j, 1.0, lh, rh)
+		_lay = LY_TORSO
+		_ln(_v(1.6, -1.25), _v(-1.45, 1.3), OL, 0.78)
+		_ln(_v(1.6, -1.25), _v(-1.45, 1.3), WHITE_BELT, 0.5)                          # pas bębna
+		_ci(_v(-1.05, 0.97), 0.3, OL)
+		_ci(_v(-1.05, 0.97), 0.2, BRASS)
+		if not st["civil"]:
+			_wings(sd, sd["lace"])
+		var tips := [dc + _fR * -0.5 + _fF * 0.1, dc + _fR * 0.5 + _fF * -0.1]
 		var hands := [lh, rh]
 		for k in 2:
 			var up := (bake_pose == 14 and k == 1) or (bake_pose == 15 and k == 0)
 			var tip: Vector2 = tips[k]
 			if bake_pose == 16:
-				tip = dc + _fR * (0.9 if k == 0 else -0.9) + _fF * 0.6       # pałki skrzyżowane na skórze
+				tip = dc + _fR * (0.95 if k == 0 else -0.95) + _fF * 0.55     # pałki skrzyżowane na skórze
 			elif up:
-				tip = (hands[k] as Vector2).lerp(tip, 0.55) + _fF * 1.1       # pałka uniesiona do uderzenia
-			_lay = LY_HIGH
-			_cap(hands[k], tip, OL, 0.42)
-			_cap(hands[k], tip, wood.lightened(0.15 if up else 0.0), 0.24)
-			_ci(tip, 0.26, OL)
-			_ci(tip, 0.17, wood.lightened(0.35))
+				tip = (hands[k] as Vector2).lerp(tip, 0.5) + _fF * 1.25       # pałka uniesiona do uderzenia
+			_stick(hands[k], tip, up)
 		return
 	if bake_pose <= 18:
-		# oficer: bikorn, bez tornistra i pasów krzyżowych, złote epolety i ryngraf, szabla w prawej dłoni
+		# oficer: bikorn, bez tornistra i pasów krzyżowych, złote epolety i ryngraf, szpada w prawej dłoni
 		var so := st.duplicate()
-		so["hat"] = "bicorne"
-		so["hat_col"] = Color(0.07, 0.06, 0.06)
-		so["plume"] = Color(0, 0, 0, 0)
+		so["hat"] = "none"
 		so["pack"] = false
 		so["belts"] = false
-		var rh := _v(1.55, 2.1) if bake_pose == 18 else _v(1.75, 0.9)
-		var tip := _v(1.05, 7.4) if bake_pose == 18 else _v(2.3, -2.6)
-		_lay = LY_WEAPON
-		_cap(rh, tip, OL, 0.5)
-		_cap(rh, tip, steel, 0.26)
-		_ln(rh.lerp(tip, 0.1), tip, Color(0.95, 0.96, 1.0), 0.08)
-		_figure(p, dir, so, j, 1.0, _v(-1.35, 0.7), rh)
-		_lay = LY_HIGH
-		var gold := Color(0.96, 0.8, 0.32)
-		for sg in [-1.0, 1.0]:
-			var e: Vector2 = _v(2.3 * sg, 0.0)
-			_ci(e, 0.82, OL)
-			_ci(e, 0.66, gold)
-			_ci(e + _fF * 0.18 - _fR * 0.15, 0.3, Color(1.0, 0.95, 0.7))
-			for k in range(-2, 3):
-				_ln(e + _fR * 0.55 * sg, e + _fR * 0.95 * sg + _fF * 0.3 * float(k), gold.darkened(0.15), 0.14)   # frędzle
-		_cap(_v(-0.55, 1.05), _v(0.55, 1.05), OL, 0.5)
-		_cap(_v(-0.5, 1.05), _v(0.5, 1.05), gold, 0.32)                            # ryngraf
-		_cap(rh - _fR * 0.2, rh + _fR * 0.2, OL, 0.5)
-		_cap(rh - _fR * 0.2, rh + _fR * 0.2, BRASS, 0.3)                            # jelec szabli
+		var attack := bake_pose == 18
+		_lay = LY_UNDER
+		_cap(_v(-1.9, -0.2), _v(-2.2, -3.3), OL, 0.64)                                 # pochwa u lewego biodra
+		_cap(_v(-1.9, -0.2), _v(-2.2, -3.3), Color(0.11, 0.10, 0.10), 0.38)
+		_cap(_v(-2.17, -2.95), _v(-2.2, -3.3), GOLD, 0.38)
+		_ci(_v(-1.95, -0.4), 0.26, GOLD)
+		var rh := _v(1.6, 2.3) if attack else _v(2.2, 1.3)
+		var tip := _v(0.95, 8.0) if attack else _v(2.85, -2.2)
+		var lh := _v(-1.95, 0.9)
+		if attack:
+			_sword(rh, tip, LY_WEAPON)
+		_figure(p, dir, so, j, 1.0, lh, rh)
+		_gloves([lh, rh])
+		_lay = LY_TORSO
+		_ln(_v(1.25, 1.3), _v(0.85, -1.3), OL, 0.7)                                    # pas szpady przez prawe ramię
+		_ln(_v(1.25, 1.3), _v(0.85, -1.3), WHITE_BELT, 0.46)
+		_cap(_v(-0.6, 1.22), _v(0.6, 1.22), OL, 0.56)
+		_cap(_v(-0.55, 1.22), _v(0.55, 1.22), GOLD, 0.36)                              # ryngraf
+		_ci(_v(-0.2, 1.3), 0.12, Color(1.0, 0.96, 0.75))
+		if not attack:
+			_sword(rh, tip, LY_HIGH)                                                   # szpada oparta o ramię
+		_gold_epaulettes(2.5)
+		var pl: Color = st["plume"]
+		_bicorne(_v(0.0, 0.1), pl if pl.a > 0.0 and pl.get_luminance() > 0.2 else Color(0.95, 0.95, 0.95))
 		return
-	# chorąży: bez muszkietu, obie dłonie na drzewcu (drzewce i płachtę dorysowuje _draw_standard)
+	# chorąży: bez muszkietu i tornistra, obie dłonie na drzewcu wspartym w tulei pasa (drzewce i płachtę dorysowuje
+	# _draw_standard); bandolier sztandaru w barwie wyłogów ze złotym galonem
 	var sb := st.duplicate()
 	sb["pack"] = false
-	_figure(p, dir, sb, j, 1.0, _v(-0.35, 1.9), _v(0.55, 1.35))
+	var lh2 := _v(COLOUR_HAND.x - 0.6, COLOUR_HAND.y + 0.15)
+	var rh2 := _v(COLOUR_HAND.x + 0.6, COLOUR_HAND.y - 0.2)
+	_figure(p, dir, sb, j, 1.0, lh2, rh2)
+	_colour_belt(st, 1.0)
+	_lay = LY_HIGH
+	_ci(_v(COLOUR_HAND.x, COLOUR_HAND.y), 0.5, OL)
+	_ci(_v(COLOUR_HAND.x, COLOUR_HAND.y), 0.34, Color(0.30, 0.19, 0.09))
+
+
+func _colour_belt(st: Dictionary, k: float) -> void:
+	## Bandolier chorążego: szeroki pas przez lewe ramię, w barwie wyłogów, obszyty złotem.
+	_lay = LY_TORSO
+	var fc: Color = st["facing"]
+	if minf(fc.r, minf(fc.g, fc.b)) > 0.7:
+		fc = Color(0.75, 0.13, 0.13)
+	var a := _v(-1.55 * k, -1.2)
+	var b := _v(-0.75 * k, 1.3)
+	_ln(a, b, OL, 1.0)
+	_ln(a, b, GOLD, 0.78)
+	_ln(a, b, fc, 0.44)
+
+
+func _cav_staff(p: Vector2, dir: Vector2, st: Dictionary, j: Vector2, hb: float) -> void:
+	## Sztab szwadronu na koniu (koń, czaprak i nogi jeźdźca są już narysowane): dobosz z kotłami (14-16),
+	## oficer z szablą i kitą (17-18), chorąży z proporcem (19).
+	var side := Vector2(-dir.y, dir.x)
+	var fp := p - dir * 0.6
+	_frame(fp, dir, 0.85)
+	if bake_pose <= 16:
+		var sd := _drummer_style(st)
+		var copper := Color(0.62, 0.36, 0.20)
+		var drape: Color = sd["hoop"]
+		var kcs: Array = []
+		_lay = LY_WEAPON
+		for sg in [-1.0, 1.0]:
+			var kc: Vector2 = p + dir * 2.9 + side * 2.45 * hb * sg
+			kcs.append(kc)
+			# fartuch kotła w barwie wyłogów ze złotą frędzlą, zwisający na zewnątrz
+			var o: Vector2 = side * sg
+			_dp(PackedVector2Array([kc - dir * 1.5 + o * 0.5, kc + dir * 1.5 + o * 0.5, kc + dir * 1.2 + o * 2.15, kc - dir * 1.2 + o * 2.15]), OL)
+			_dp(PackedVector2Array([kc - dir * 1.32 + o * 0.5, kc + dir * 1.32 + o * 0.5, kc + dir * 1.04 + o * 1.97, kc - dir * 1.04 + o * 1.97]), drape)
+			_dl(kc - dir * 1.0 + o * 1.82, kc + dir * 1.0 + o * 1.82, GOLD, 0.26)
+			_dc(kc, 1.62, OL)
+			_dc(kc, 1.44, copper)
+			_dc(kc - side * 0.1 + dir * 0.1, 1.3, copper.lightened(0.25))
+			for k in 8:
+				_dc(kc + Vector2.from_angle(float(k) / 8.0 * TAU) * 1.3, 0.14, BRASS)
+			_dc(kc, 1.13, Color(0.74, 0.69, 0.57))
+			_dc(kc, 1.03, Color(0.91, 0.87, 0.76))
+			_dc(kc - side * 0.2 + dir * 0.2, 0.6, Color(0.97, 0.95, 0.88))
+		var lh := _v(-1.75, 2.6)
+		var rh := _v(1.75, 2.6)
+		_figure(fp, dir, sd, j, 0.85, lh, rh)
+		if not st["civil"]:
+			_wings(sd, sd["lace"])
+		var hands := [lh, rh]
+		for k in 2:
+			var up := (bake_pose == 14 and k == 1) or (bake_pose == 15 and k == 0)
+			var tip: Vector2 = (kcs[k] as Vector2) - dir * 0.2
+			if up:
+				tip = (hands[k] as Vector2).lerp(tip, 0.45) + dir * 0.9
+			_stick(hands[k], tip, up)
+		return
+	if bake_pose <= 18:
+		var attack := bake_pose == 18
+		var light := not (base_key == "cuirassiers" or base_key == "dragoons")
+		_lay = LY_WEAPON
+		_cap(_v(-2.3, -0.3), _v(-3.0, -4.2), OL, 0.66)                                 # pochwa szabli
+		_cap(_v(-2.3, -0.3), _v(-3.0, -4.2), Color(0.55, 0.56, 0.6), 0.36)
+		var rh := _v(2.1, 3.0) if attack else _v(2.45, 1.4)
+		var tip := rh + dir * 7.4 - side * 0.5 if attack else rh - dir * 3.3 + side * 0.55
+		if attack:
+			_sword(rh, tip, LY_WEAPON, 0.45 if light else 0.0)
+		_figure(fp, dir, st, j, 0.85, Vector2.INF, rh)
+		_gloves([rh])
+		if not attack:
+			_sword(rh, tip, LY_HIGH, -0.35 if light else 0.0)
+		if not st.get("cuirass", false):
+			_gold_epaulettes(2.5)
+		_lay = LY_HAT
+		var hc := _v(0.0, 0.3)
+		_plume(hc + _fF * 1.15 - _fR * 0.35, 0.72, Color(0.96, 0.96, 0.94))          # biała kita dowódcy
+		_plume(hc + _fF * 1.25 - _fR * 0.35, 0.4, Color(0.85, 0.12, 0.12) if Battle.nation(team) == 0 else Color(0.96, 0.96, 0.94))
+		return
+	var rh3 := fp + side * (CAV_COLOUR_HAND.x) + dir * (CAV_COLOUR_HAND.y + 0.6)
+	_figure(fp, dir, st, j, 0.85, Vector2.INF, rh3)
+	_colour_belt(st, 1.0)
+	_lay = LY_HIGH
+	_ci(rh3, 0.5, OL)
+	_ci(rh3, 0.34, Color(0.30, 0.19, 0.09))
 
 
 func _inf_one(p: Vector2, dir: Vector2, st: Dictionary, j: Vector2) -> void:
+	if bake_pose == 20 or bake_pose == 21:
+		_legs(p, dir, st, _stride())   # same nogi w kroku: podkładane pod figury sztabu w marszu
+		return
 	if bake_pose >= 14:
 		_staff_one(p, dir, st, j)
 		return
@@ -4606,39 +5219,58 @@ func _cav_one(p: Vector2, dir: Vector2, j: Vector2, sway: float, st: Dictionary)
 	var lancer := base_key == "lancers"
 	var heavy := base_key == "cuirassiers" or base_key == "dragoons"
 	var side := Vector2(-dir.y, dir.x)   # prawa strona jeźdźca
-	var hc: Color = HORSE_COLORS[int((j.y + 0.7) * 2.8) % 4]
-	if base_key == "cuirassiers" or (base_key == "dragoons" and Battle.nation(team) == 1):
-		hc = HORSE_COLORS[1]
+	var coat: Array = HORSE_COATS[bake_coat if bake_coat >= 0 else (2 if base_key == "cuirassiers" or (base_key == "dragoons" and Battle.nation(team) == 1) else 0)]
+	var hc: Color = coat[0]
 	var hd := hc.darkened(0.35)
 	var hb := 1.1 if heavy else 1.0
+	if bake_part != 2:
+		_cav_horse(p, dir, side, hc, hd, hb, sway, coat)
+	if bake_part == 1:
+		return
+	_cav_rider(p, dir, side, hb, lancer, heavy, j, st)
+
+
+func _cav_horse(p: Vector2, dir: Vector2, side: Vector2, hc: Color, hd: Color, hb: float, sway: float, coat: Array) -> void:
 	_soft_ell(p + dir * 0.4, dir * 9.2, side * 4.6 * hb)
 	_lay = LY_UNDER
-	if bake_pose == 4 or bake_pose == 5:
-		# nogi konia w biegu: wyciągnięte (przednie daleko w przód, zadnie w tył) albo zebrane pod kłodą
-		var ext := bake_pose == 4
+	var reach := gait_reach(bake_gait)
+	if not reach.is_empty():
+		# nogi w ruchu: kopyto każdej nogi tam, gdzie wypada w danej fazie chodu (wysunięte w przód, pod kłodą albo
+		# daleko z tyłu); nogi pod tułowiem zasłania koń, widać te wyciągnięte
 		var hoof := Color(0.07, 0.06, 0.05)
-		for sgn in [-1.0, 1.0]:
-			var f0: Vector2 = p + dir * 2.6 + side * 1.25 * sgn * hb
-			var f1: Vector2 = p + dir * (6.3 if ext else 3.6) + side * (1.7 if ext else 2.7) * sgn * hb
-			var h0: Vector2 = p - dir * 3.8 + side * 1.3 * sgn * hb
-			var h1: Vector2 = p - dir * (7.0 if ext else 4.4) + side * (1.8 if ext else 2.8) * sgn * hb
-			if sgn > 0.0 and ext:
-				f1 -= dir * 1.1   # nogi nie idą idealnie parami
-				h1 += dir * 1.0
-			_dl(f0, f1, hd.darkened(0.35), 1.5)
-			_dl(f0, f1, hd, 0.95)
-			_dc(f1, 0.6, hoof)
-			_dl(h0, h1, hd.darkened(0.35), 1.6)
-			_dl(h0, h1, hd, 1.0)
-			_dc(h1, 0.6, hoof)
-	_horse_shape(p - dir * 0.3, dir, hc, 0.8 * hb, sway)
+		for k in 4:
+			var sgn := -1.0 if k % 2 == 0 else 1.0     # 0 lewa przednia, 1 prawa przednia, 2 lewa zadnia, 3 prawa zadnia
+			var r: float = reach[k]
+			var a0: Vector2
+			var a1: Vector2
+			if k < 2:
+				a0 = p + dir * 2.6 + side * 1.25 * sgn * hb
+				a1 = p + dir * (3.0 + r * 3.6) + side * (1.55 + 0.45 * absf(r)) * sgn * hb
+			else:
+				a0 = p - dir * 3.8 + side * 1.3 * sgn * hb
+				a1 = p + dir * (-3.9 + r * 3.4) + side * (1.6 + 0.45 * absf(r)) * sgn * hb
+			_dl(a0, a1, hd.darkened(0.35), 1.55)
+			_dl(a0, a1, hd, 0.98)
+			_dc(a1, 0.62, hoof)
+	_horse_shape(p - dir * 0.3, dir, hc, 0.8 * hb, sway, coat[1], coat[2])
+
+
+func _cav_rider(p: Vector2, dir: Vector2, side: Vector2, hb: float, lancer: bool, heavy: bool, j: Vector2, st: Dictionary) -> void:
 	_lay = LY_WEAPON
 	# czaprak w barwie munduru z jasną lamówką, popręg
 	var cloth: Color = (st["coat"] as Color).darkened(0.3)
 	_quad(p, side, dir, 2.0 * hb, 2.1 * hb, -3.0, -0.6, cloth)
 	_dl(p - dir * 3.0 - side * 2.0 * hb, p - dir * 3.0 + side * 2.0 * hb, st["facing"], 0.4)
 	_dl(p + dir * 0.9 - side * 1.7 * hb, p + dir * 0.9 + side * 1.7 * hb, LEATHER, 0.5)
-	if lancer:
+	var staff := bake_pose >= 14
+	if bake_pose == 17 or bake_pose == 18:
+		_dl(p - dir * 3.0 - side * 2.0 * hb, p - dir * 3.0 + side * 2.0 * hb, GOLD, 0.5)   # czaprak oficera: złoty galon
+		for sgn in [-1.0, 1.0]:
+			_dl(p - dir * 3.0 + side * 1.9 * hb * sgn, p - dir * 0.7 + side * 2.0 * hb * sgn, GOLD, 0.4)
+			_dc(p - dir * 2.5 + side * 1.35 * hb * sgn, 0.42, GOLD)
+	if staff:
+		pass
+	elif lancer:
 		var lp := p + side * 1.9
 		_dl(lp - dir * 4.0, lp + dir * 13.5, Color(0.40, 0.30, 0.18), 0.65)
 		_dl(lp + dir * 11.5, lp + dir * 13.0, Color(0.92, 0.92, 0.95), 0.5)
@@ -4659,6 +5291,9 @@ func _cav_one(p: Vector2, dir: Vector2, j: Vector2, sway: float, st: Dictionary)
 		_tp(_v(1.1 * sgn, 0.0), knee, 1.08, 0.9, tr)
 		_tp(knee, toe, 0.9, 0.72, Color(0.09, 0.08, 0.08))
 		_ci(knee, 0.3, Color(0.2, 0.19, 0.19))
+	if staff:
+		_cav_staff(p, dir, st, j, hb)
+		return
 	_figure(p - dir * 0.6, dir, st, j, 0.85)
 
 
@@ -4678,6 +5313,8 @@ func _draw_infantry(n: int, body: Color, dark: Color) -> void:
 	var st := _uniform()
 	var rifle := base_key == "rifles"
 	for i in n:
+		if s_role[i] != 0:
+			continue   # sztab rysuje się osobno
 		var p := s_pos[i]
 		var dir := Vector2.from_angle(s_aim[i])
 		var side := dir.orthogonal()
@@ -4703,7 +5340,7 @@ func _draw_cavalry(n: int, body: Color, dark: Color) -> void:
 		var dir := Vector2.from_angle(s_aim[i])
 		var p := s_pos[i] + dir * 3.0   # koń obraca się na zadzie, nie wokół środka tułowia
 		var side := dir.rotated(PI * 0.5)
-		var hc: Color = HORSE_COLORS[int((s_jit[i].y + 0.7) * 2.8) % 4]
+		var hc: Color = HORSE_COATS[coat_of(i)][0]
 		# koń: tułów + szyja + głowa
 		draw_line(p - dir * 5.0, p + dir * 4.0, Color(0, 0, 0, 0.35), 4.6)
 		draw_line(p - dir * 4.5, p + dir * 3.5, hc, 3.8)
@@ -4729,11 +5366,7 @@ func _draw_cavalry_detail(n: int, lancer: bool) -> void:
 		var p := s_pos[i] + dir * 3.0   # obrót na zadzie (punkt obrotu = tylne nogi)
 		var side := dir.orthogonal()
 		var j := s_jit[i]
-		var hc: Color = HORSE_COLORS[int((j.y + 0.7) * 2.8) % 4]
-		if base_key == "cuirassiers" or (base_key == "dragoons" and Battle.nation(team) == 1):
-			hc = HORSE_COLORS[1 + int((j.x + 1.0) * 3.0) % 2 * 2]   # ciężka jazda: ciemne konie
-		elif base_key == "lancers" and unit_key != "cossacks" and Battle.nation(team) != 0 and int((j.x + 1.0) * 5.0) % 3 == 0:
-			hc = Color(0.72, 0.72, 0.7)                                # siwki
+		var hc: Color = HORSE_COATS[coat_of(i)][0]
 		var hd := hc.darkened(0.35)
 		var moving := s_vel[i].length() > 4.0
 		var sway := sin(t * (9.0 if moving else 1.5) + j.x * 10.0) * (0.35 if moving else 0.15)
@@ -4809,114 +5442,233 @@ func _wheel(c: Vector2, ax: Vector2, along: Vector2, half_len: float, out: float
 	_dc(c + ax * out * 1.9, 0.35, IRON.lightened(0.3))
 
 
+static func gun_scale(spec: Dictionary) -> float:
+	## Wielkość lawety i kół wg wagomiaru: 6-funtówka wyraźnie mniejsza od 12-funtówki; haubice na lawecie średniej.
+	if spec.get("how", false):
+		return 1.0
+	return clampf(pow(float(spec.get("bore", 1.0)), 0.9), 0.84, 1.22)
+
+
 func _draw_gun(gp: Vector2, gd: Vector2) -> void:
-	## Działo polowe: lufa w kierunku gd, laweta (dwie belki) zwężająca się do tyłu, skrzynka, koła, ucha.
+	## Działo polowe z góry: lufa z brązu w kierunku gd (smukła, ze wzmocnieniami i zgrubieniem wylotu), laweta,
+	## oś z łożem, koła. Wielkość całości zależy od wagomiaru. Laweta francuska i kontynentalna: dwie ściany
+	## zbiegające się ku ogonowi, ze skrzynką; brytyjska: pojedynczy blok (block trail) i krótkie policzki.
 	var ax := gd.orthogonal()
 	var bk := -gd
-	# cień
-	_soft_ell(gp + bk * 1.0, gd * 20.0, ax * 10.0, 0.03)
-	_lay = LY_UNDER
-	# laweta: dwie belki zbiegające się ku końcowi + poprzeczki
-	for sd in [-1.0, 1.0]:
-		var a0: Vector2 = gp + ax * 2.8 * sd
-		var a1: Vector2 = gp + bk * 16.0 + ax * 0.9 * sd
-		_dl(a0, a1, _wood_dark, 2.0)
-		_dl(a0 + bk * 0.3, a1, _wood, 1.1)
-	for k in [4.0, 9.0]:
-		_dl(gp + bk * k - ax * (2.8 - k * 0.12), gp + bk * k + ax * (2.8 - k * 0.12), _wood_dark, 1.0)
-	for k in [1.6, 6.5, 14.2]:   # żelazne okucia lawety
-		_dl(gp + bk * k - ax * (3.2 - k * 0.12), gp + bk * k + ax * (3.2 - k * 0.12), IRON, 0.4)
-	# skrzynka amunicyjna między belkami + koniec lawety z drągiem do kierowania
-	_quad(gp, ax, bk, 1.7, 1.5, 10.0, 14.0, Color(0.30, 0.22, 0.12))
-	_dl(gp + bk * 12.0 - ax * 1.5, gp + bk * 12.0 + ax * 1.5, _wood_dark, 0.5)
-	_dc(gp + bk * 16.5, 1.3, IRON)
-	_dl(gp + bk * 16.5 - ax * 0.4, gp + bk * 20.0 + ax * 1.6, Color(0.45, 0.33, 0.2), 0.8)
-	# oś i koła
-	_dl(gp - ax * 7.2, gp + ax * 7.2, IRON, 1.5)
-	for sd in [-1.0, 1.0]:
-		_wheel(gp + ax * 6.4 * sd, ax, gd, 5.6, sd)
-	# lufa wg typu działa: długość (6/8/12-funt.), kaliber, haubica = krótka i gruba, Gwardia = polerowany brąz
 	var spec: Dictionary = Battle.UNIT_TYPES[unit_key].get("gun", {})
 	var L: float = spec.get("len", 1.0)
 	var B: float = spec.get("bore", 1.0)
 	var how: bool = spec.get("how", false)
-	var br := BRONZE.lightened(0.22) if spec.get("polish", false) else BRONZE
-	var bd := BRONZE_DARK.lightened(0.1) if spec.get("polish", false) else BRONZE_DARK
+	var polish: bool = spec.get("polish", false)
+	var gs := gun_scale(spec)
+	var block := Battle.nation(team) == 1
+	var tl := 16.0 * (0.5 + 0.5 * gs)          # długość ogona lawety
+	var tr := 6.4 * gs                          # połowa rozstawu kół
+	var wl := 5.6 * (0.35 + 0.65 * gs)          # połowa średnicy koła
+	var ck := (2.3 if block else 2.7) * gs      # policzki lawety: odległość od osi lufy
+	var wood_hi := _wood.lightened(0.22)
+	_soft_ell(gp + bk * 1.0, gd * 20.0 * gs, ax * 10.0 * gs, 0.03)
+	_lay = LY_UNDER
+	# oś w drewnianym łożu
+	_dl(gp - ax * (tr + 0.9), gp + ax * (tr + 0.9), IRON, 1.4)
+	_dl(gp - ax * (tr - 1.7), gp + ax * (tr - 1.7), _wood_dark, 2.7)
+	_dl(gp - ax * (tr - 2.0), gp + ax * (tr - 2.0), _wood, 1.7)
+	_dl(gp - ax * (tr - 2.0) + gd * 0.45, gp + ax * (tr - 2.0) + gd * 0.45, wood_hi, 0.35)
+	_dc(gp + bk * 1.9 + ax * tr * 0.52, 1.15, _wood_dark)        # wiadro pod osią
+	_dc(gp + bk * 1.9 + ax * tr * 0.52, 0.7, Color(0.10, 0.12, 0.14))
+	if block:
+		_quad(gp, ax, bk, 2.1 * gs, 1.3 * gs, 1.5, tl, _wood_dark)
+		_quad(gp, ax, bk, 1.6 * gs, 0.9 * gs, 1.8, tl - 0.4, _wood)
+		_dl(gp + bk * 2.4 - ax * 0.7 * gs, gp + bk * (tl - 1.0) - ax * 0.35 * gs, wood_hi, 0.4)
+		for sd in [-1.0, 1.0]:
+			_quad(gp + ax * ck * sd, ax, gd, 1.0, 1.0, -4.6, 3.2, _wood_dark)
+			_quad(gp + ax * ck * sd, ax, gd, 0.6, 0.6, -4.3, 2.9, _wood)
+		for k in [0.16, 0.5, 0.86]:
+			var w: float = lerpf(2.1 * gs, 1.3 * gs, k) + 0.2
+			_dl(gp + bk * tl * k - ax * w, gp + bk * tl * k + ax * w, IRON, 0.4)
+		for sd in [-1.0, 1.0]:   # uchwyty do przetaczania przy ogonie
+			_dl(gp + bk * (tl - 2.6) + ax * 1.1 * gs * sd, gp + bk * (tl - 1.2) + ax * 2.0 * gs * sd, IRON, 0.4)
+	else:
+		for sd in [-1.0, 1.0]:
+			var a0: Vector2 = gp + gd * 3.0 + ax * ck * sd
+			var a1: Vector2 = gp + bk * tl + ax * 0.9 * sd
+			_dl(a0, a1, _wood_dark, 2.1)
+			_dl(a0 + bk * 0.3, a1, _wood, 1.2)
+			_dl(a0 + bk * 0.6 - ax * 0.3, a1 - ax * 0.25, wood_hi, 0.3)
+		for k in [0.26, 0.56]:
+			var w: float = lerpf(ck, 0.9, k)
+			_dl(gp + bk * tl * k - ax * w, gp + bk * tl * k + ax * w, _wood_dark, 1.0)
+		for k in [0.1, 0.4, 0.89]:
+			var w: float = lerpf(ck, 0.9, k) + 0.5
+			_dl(gp + bk * tl * k - ax * w, gp + bk * tl * k + ax * w, IRON, 0.4)
+		# skrzynka amunicyjna między ścianami lawety
+		_quad(gp, ax, bk, 1.75 * gs, 1.45 * gs, tl * 0.60, tl * 0.87, _wood_dark.darkened(0.2))
+		_quad(gp, ax, bk, 1.45 * gs, 1.2 * gs, tl * 0.62, tl * 0.85, Color(0.33, 0.25, 0.14))
+		_dl(gp + bk * tl * 0.735 - ax * 1.3 * gs, gp + bk * tl * 0.735 + ax * 1.3 * gs, _wood_dark, 0.4)
+		_dl(gp + bk * tl * 0.64 - ax * 0.9 * gs, gp + bk * tl * 0.83 - ax * 0.8 * gs, Color(0.46, 0.36, 0.2), 0.3)
+	# ogon: żelazne ucho i drąg do kierowania
+	_dc(gp + bk * (tl + 0.5), 1.3, IRON)
+	_dc(gp + bk * (tl + 0.5), 0.5, Color(0.04, 0.04, 0.04))
+	_dl(gp + bk * (tl + 0.5) - ax * 0.4, gp + bk * (tl + 4.0) + ax * 1.6, Color(0.24, 0.17, 0.1), 1.2)
+	_dl(gp + bk * (tl + 0.5) - ax * 0.4, gp + bk * (tl + 4.0) + ax * 1.6, Color(0.47, 0.35, 0.21), 0.7)
+	for sd in [-1.0, 1.0]:
+		_wheel(gp + ax * tr * sd, ax, gd, wl, sd)
+	# lufa: długość i kaliber wg typu, haubica krótka i gruba, Gwardia - polerowany brąz
+	var br := BRONZE.lightened(0.2) if polish else BRONZE
+	var bd := BRONZE_DARK.lightened(0.1) if polish else BRONZE_DARK
+	var bo := bd.darkened(0.5)
 	var mz := 1.3 if how else 1.0
 	var e := 13.4 * L
-	_dc(gp - gd * (4.6 + 1.0 * B), 1.1 * B, bd)
-	_quad(gp, ax, gd, 2.9 * B, 2.3 * B, -4.6, 2.0, bd)
-	_quad(gp, ax, gd, 2.4 * B, 1.8 * B, -4.2, 1.8, br)
-	_quad(gp, ax, gd, 2.2 * B, 1.5 * B * mz, 1.6, e, bd)
-	_quad(gp, ax, gd, 1.7 * B, 1.15 * B * mz, 1.8, e - 0.2, br)
-	for k in [-4.4, 1.8, 1.8 + (e - 1.8) * 0.45]:
-		var w: float = (2.6 - (k + 4.4) * 0.09 / maxf(L, 0.5)) * B
-		_dl(gp + gd * k - ax * w, gp + gd * k + ax * w, bd, 0.7)
-	_quad(gp, ax, gd, 1.9 * B * mz, 1.9 * B * mz, e - 0.4, e + 2.2, bd)
-	_quad(gp, ax, gd, 1.4 * B * mz, 1.4 * B * mz, e - 0.1, e + 1.9, br)
-
-	if spec.get("polish", false):
-		_dl(gp - ax * 3.0 * B + gd * 0.2, gp + ax * 3.0 * B + gd * 0.2, Color(0.95, 0.8, 0.35), 0.6)   # mosiężne okucia Gwardii
-	# czopy na lawecie z żelaznymi nakładkami
-	_dl(gp - ax * 3.2, gp + ax * 3.2, BRONZE_DARK, 1.1)
+	var h0 := 1.55 * B           # połowa grubości: dno lufy
+	var h1 := 1.38 * B           # przy czopach
+	var h2 := 0.98 * B * mz      # szyjka przed wylotem
+	var h3 := 1.3 * B * mz       # zgrubienie wylotu
+	# czopy w łożyskach policzków, żelazne nakładki
+	_dl(gp - ax * (ck + 0.7), gp + ax * (ck + 0.7), bo, 1.5)
+	_dl(gp - ax * (ck + 0.5), gp + ax * (ck + 0.5), bd, 0.9)
 	for sd2 in [-1.0, 1.0]:
-		_dl(gp + ax * 2.9 * sd2 - gd * 0.9, gp + ax * 2.9 * sd2 + gd * 0.9, IRON, 0.7)
-		# ucha (delfiny) do podnoszenia lufy
-		if not how:
-			_dl(gp + gd * (e * 0.36) + ax * 0.75 * B * sd2, gp + gd * (e * 0.5) + ax * 0.75 * B * sd2, bd.darkened(0.2), 0.45)
-	# cień pod spodem lufy (bryła walca), otwór zapałowy
-	_dl(gp - gd * 3.5 + ax * 1.5 * B, gp + gd * (e - 0.6) + ax * 0.95 * B * mz, bd.darkened(0.3), 0.45)
-	_dc(gp - gd * 3.3, 0.36, Color(0.05, 0.05, 0.05))
-	# odblask na lufie
-	_dl(gp - gd * 3.5 - ax * 1.0 * B, gp + gd * (e - 1.0) - ax * 0.6 * B, Color(1, 0.95, 0.75, 0.45 if spec.get("polish", false) else 0.38), 0.6)
-
-
-func _horse_shape(p: Vector2, d: Vector2, hc: Color, s: float, sway: float) -> void:
-	## Koń widziany z góry: zad szerszy od kłody, zwężenie w słabiźnie, łopatki, szyja z grzywą, łeb z uszami,
-	## ogon. Ciemny obrys, jaśniejszy grzbiet i krągłości zadu, cień na bokach - bryła zamiast płaskiej kreski.
-	var sd := d.orthogonal()
-	var ol := hc.darkened(0.55)
-	var lt := hc.lightened(0.18)
-	var dk := hc.darkened(0.25)
-	var mane := hc.darkened(0.65)
-	var tail := p - d * 8.9 * s + sd * sway * 2.4
-	_dl(p - d * 4.8 * s, tail, mane, 1.7 * s)
-	_dl(p - d * 6.4 * s + sd * sway * 0.8, tail - d * 0.5 * s, mane.lightened(0.12), 0.7 * s)
-	var nb := p + d * 2.8 * s
-	var nk := p + d * 6.4 * s + sd * sway
-	var he := nk + d * 3.0 * s + sd * sway * 0.5
+		_dl(gp + ax * ck * sd2 - gd * 1.0, gp + ax * ck * sd2 + gd * 1.0, IRON, 0.75)
 	for lay in 2:
-		var g := 0.42 if lay == 0 else 0.0
+		var g := 0.36 if lay == 0 else 0.0
+		var c := bo if lay == 0 else br
+		_dc(gp - gd * (4.7 + 0.75 * B), 0.72 * B + g, c if lay == 0 else bd)       # grono
+		_quad(gp, ax, gd, h0 + g, h1 + g, -4.7 - g, 2.0, c)                        # część denna
+		_quad(gp, ax, gd, h1 * 0.95 + g, h2 + g, 2.0, e - 0.2, c)                  # część wylotowa
+		_quad(gp, ax, gd, h3 + g, h3 + g, e - 0.4, e + 2.0 + g, c)                 # zgrubienie wylotu
+	# bryła walca: cień od spodu (prawa strona), światło wzdłuż grzbietu
+	_quad(gp + ax * h0 * 0.62, ax, gd, h0 * 0.38, h1 * 0.38, -4.6, 2.0, bd)
+	_quad(gp + ax * h1 * 0.6, ax, gd, h1 * 0.36, h2 * 0.36, 2.0, e - 0.3, bd)
+	_quad(gp + ax * h3 * 0.62, ax, gd, h3 * 0.38, h3 * 0.38, e - 0.3, e + 1.9, bd)
+	_dl(gp - gd * 4.3 - ax * h0 * 0.42, gp + gd * 1.9 - ax * h1 * 0.42, Color(1.0, 0.95, 0.74, 0.55 if polish else 0.42), 0.5)
+	_dl(gp + gd * 2.2 - ax * h1 * 0.4, gp + gd * (e - 0.6) - ax * h2 * 0.4, Color(1.0, 0.95, 0.74, 0.55 if polish else 0.42), 0.45)
+	# pierścienie wzmocnień
+	for k in [-4.5, -1.6, 2.0, 2.0 + (e - 2.0) * 0.5, e - 0.5]:
+		var u := clampf((k + 4.7) / (e + 4.7), 0.0, 1.0)
+		var w: float = lerpf(h0, h2, u) + (0.3 if k < 2.5 else 0.22)
+		_dl(gp + gd * k - ax * w, gp + gd * k + ax * w, bo, 0.65)
+		_dl(gp + gd * k - ax * (w - 0.15), gp + gd * k + ax * (w - 0.5), bd.lightened(0.25), 0.3)
+	_dl(gp + gd * (e + 2.0) - ax * h3, gp + gd * (e + 2.0) + ax * h3, bo, 0.5)       # czoło wylotu
+	if polish:
+		_dl(gp - ax * (h1 + 0.5) + gd * 0.9, gp + ax * (h1 + 0.5) + gd * 0.9, Color(0.95, 0.8, 0.35), 0.5)   # mosiężne okucia Gwardii
+	if not how:
+		for sd2 in [-1.0, 1.0]:   # ucha (delfiny) do podnoszenia lufy
+			_dl(gp + gd * (e * 0.30) + ax * 0.5 * B * sd2, gp + gd * (e * 0.44) + ax * 0.5 * B * sd2, bo, 0.5)
+	_dc(gp - gd * 3.4, 0.33, Color(0.04, 0.04, 0.04))                                 # otwór zapałowy
+
+
+const HORSE_COATS := [   # [sierść, grzywa i ogon, łysina na łbie]
+	[Color(0.43, 0.25, 0.13), Color(0.07, 0.05, 0.04), false],   # 0 gniady
+	[Color(0.40, 0.23, 0.12), Color(0.07, 0.05, 0.04), true],    # 1 gniady z łysiną
+	[Color(0.26, 0.16, 0.09), Color(0.05, 0.04, 0.03), false],   # 2 ciemnogniady
+	[Color(0.55, 0.30, 0.14), Color(0.42, 0.22, 0.10), true],    # 3 kasztan
+	[Color(0.13, 0.11, 0.10), Color(0.04, 0.04, 0.04), false],   # 4 kary
+	[Color(0.74, 0.73, 0.70), Color(0.40, 0.40, 0.40), false],   # 5 siwy
+	[Color(0.66, 0.51, 0.31), Color(0.10, 0.08, 0.06), false],   # 6 bułany
+]
+const COAT_W := [0.30, 0.16, 0.20, 0.16, 0.08, 0.05, 0.05]        # przeważnie brązowe, ale nie tylko
+const COAT_W_HEAVY := [0.14, 0.06, 0.45, 0.0, 0.35, 0.0, 0.0]     # ciężka jazda: dobierane ciemne konie
+const BODY_PROF := [Vector2(-5.7, 0.8), Vector2(-5.3, 1.8), Vector2(-4.6, 2.4), Vector2(-3.5, 2.55), Vector2(-2.2, 2.35),
+	Vector2(-0.9, 2.15), Vector2(0.3, 2.2), Vector2(1.5, 2.35), Vector2(2.5, 2.15), Vector2(3.3, 1.55), Vector2(3.8, 0.8)]
+const BACK_PROF := [Vector2(-5.0, 0.5), Vector2(-4.2, 1.25), Vector2(-3.0, 1.4), Vector2(-1.0, 1.05), Vector2(0.6, 1.1),
+	Vector2(2.0, 1.25), Vector2(3.1, 0.7)]
+const NECK_PROF := [Vector2(-0.3, 1.8), Vector2(1.0, 1.5), Vector2(2.4, 1.22), Vector2(3.7, 1.02)]
+const HEAD_PROF := [Vector2(-0.5, 0.95), Vector2(0.3, 1.15), Vector2(1.2, 1.05), Vector2(2.3, 0.76), Vector2(3.0, 0.64), Vector2(3.4, 0.4)]
+const TAIL_PROF := [Vector2(0.0, 0.3), Vector2(1.0, 0.62), Vector2(2.3, 0.55), Vector2(3.3, 0.32), Vector2(4.0, 0.1)]
+
+
+func coat_of(i: int) -> int:
+	## Maść konia danego jeźdźca: stała dla żołnierza (z jego losowego przesunięcia), rozkład wg rodzaju jazdy.
+	var heavy_dark := base_key == "cuirassiers" or (base_key == "dragoons" and Battle.nation(team) == 1)
+	var w: Array = COAT_W_HEAVY if heavy_dark else COAT_W
+	var u := fposmod(absf(s_jit[i].x * 91.7 + s_jit[i].y * 57.3), 1.0)
+	for k in w.size():
+		u -= float(w[k])
+		if u < 0.0:
+			return k
+	return 0
+
+
+func _prof(p: Vector2, d: Vector2, sd: Vector2, tw: Array, s: float, g: float, col: Color) -> void:
+	## Bryła symetryczna względem osi d: lista (odległość wzdłuż osi, połowa szerokości); g = poszerzenie na obrys.
+	var pts := PackedVector2Array()
+	var n := tw.size()
+	for k in n:
+		var t: float = tw[k].x + (-g if k == 0 else (g if k == n - 1 else 0.0))
+		pts.append(p + (d * t + sd * (float(tw[k].y) + g)) * s)
+	for k in range(n - 1, -1, -1):
+		var t: float = tw[k].x + (-g if k == 0 else (g if k == n - 1 else 0.0))
+		pts.append(p + (d * t - sd * (float(tw[k].y) + g)) * s)
+	_dp(pts, col)
+
+
+func _horse_shape(p: Vector2, d: Vector2, hc: Color, s: float, sway: float, mane := Color(0, 0, 0, 0), blaze := false) -> void:
+	## Koń widziany z góry: krągły zad, kłoda zwężona w słabiźnie, łopatki, szyja zwężająca się ku potylicy, klinowaty
+	## łeb z uszami i chrapami, grzywa przerzucona na jedną stronę, pełny ogon. Ciemny obrys, jaśniejszy grzbiet,
+	## cień na bokach, blask na zadzie i łopatkach - bryła zamiast płaskiej plamy. Maść: sierść + grzywa + łysina.
+	var sd := d.orthogonal()
+	if mane.a <= 0.0:
+		mane = hc.darkened(0.65)
+	var pale := hc.get_luminance() > 0.55          # siwek: cienie chłodne, nie brunatne
+	var ol := hc.darkened(0.62) if not pale else Color(0.24, 0.24, 0.25)
+	var lt := hc.lightened(0.16)
+	var lt2 := hc.lightened(0.30)
+	var dk := hc.darkened(0.28)
+	var nb := p + d * 2.5 * s
+	var nk := p + d * 6.1 * s + sd * sway
+	var nd := (nk - nb).normalized()
+	var ns := nd.orthogonal()
+	var hd := (d + sd * sway * 0.12).normalized()
+	var hs := hd.orthogonal()
+	# ogon
+	var tb := p - d * 5.2 * s
+	var td := (-d + sd * sway * 0.28).normalized()
+	_prof(tb, td, td.orthogonal(), TAIL_PROF, s, 0.22, mane.darkened(0.4))
+	_prof(tb, td, td.orthogonal(), TAIL_PROF, s, 0.0, mane)
+	_dl(tb + td * 0.6 * s, tb + td * 3.0 * s, mane.lightened(0.16), 0.45 * s)
+	for lay in 2:
+		var g := 0.4 if lay == 0 else 0.0
 		var c := ol if lay == 0 else hc
-		_dc(p - d * 3.5 * s, (2.25 + g) * s, c)                                   # zad
-		_quad(p, sd, d, (2.25 + g) * s, (2.4 + g) * s, -3.5 * s, -1.4 * s, c)             # kłoda
-		_quad(p, sd, d, (2.4 + g) * s, (1.85 + g) * s, -1.4 * s, 0.9 * s, c)              # słabizna
-		_quad(p, sd, d, (1.85 + g) * s, (2.0 + g) * s, 0.9 * s, 2.7 * s, c)               # łopatki
-		_dc(p + d * 2.7 * s, (2.0 + g) * s, c)
-		_dl(nb, nk, c, (2.5 + g * 2.0) * s)                                         # szyja
-		_dl(nk - d * 0.3 * s, he, c, (1.75 + g * 2.0) * s)                          # łeb
-		_dc(he, (0.8 + g) * s, c)
-		for sgn in [-1.0, 1.0]:
-			_dc(nk + d * 0.1 * s + sd * 0.8 * s * sgn, (0.36 + g * 0.5) * s, c)   # uszy
-	# bryła: cień na bokach, światło wzdłuż grzbietu i na krągłościach zadu
+		_prof(p, d, sd, BODY_PROF, s, g, c)
+		_prof(nb, nd, ns, NECK_PROF, s, g, c)
+		_prof(nk, hd, hs, HEAD_PROF, s, g, c)
+		for sgn in [-1.0, 1.0]:   # uszy: małe trójkąty, czubkami w przód
+			var eb: Vector2 = nk + hd * 0.05 * s + hs * 0.78 * s * sgn
+			_dp(PackedVector2Array([eb - hd * (0.45 + g) * s - hs * (0.3 + g) * s * sgn, eb - hd * (0.3 + g) * s + hs * (0.34 + g) * s * sgn,
+				eb + hd * (0.75 + g) * s + hs * 0.12 * s * sgn]), c if lay == 0 else dk)
+	# bryła: ciemniejsze boki, jaśniejszy grzbiet, blask na krągłościach zadu i na łopatkach
 	for sgn in [-1.0, 1.0]:
-		_dl(p - d * 3.6 * s + sd * 1.85 * s * sgn, p + d * 2.4 * s + sd * 1.6 * s * sgn, dk, 0.7 * s)
-		_dc(p - d * 3.9 * s + sd * 0.95 * s * sgn, 0.95 * s, lt)
-	_dl(p - d * 3.2 * s, p + d * 2.4 * s, lt, 1.2 * s)
-	_dl(p - d * 4.6 * s, p - d * 3.0 * s, dk, 0.45 * s)                             # bruzda zadu
-	_dl(nb + d * 0.4 * s, nk, lt, 0.9 * s)
-	_dl(nb + d * 0.2 * s - sd * 0.5 * s, nk - sd * 0.35 * s, mane, 0.95 * s)       # grzywa na jedną stronę
-	_dc(nk + d * 0.6 * s, 0.5 * s, mane)                                          # grzywka
-	_dl(nk + d * 0.9 * s, he - d * 0.4 * s, lt, 0.55 * s)                           # grzbiet nosa
-	_dc(he + d * 0.25 * s, 0.55 * s, hc.darkened(0.45))                           # chrapy
+		_dl(p - d * 4.4 * s + sd * 2.05 * s * sgn, p - d * 1.0 * s + sd * 1.85 * s * sgn, dk, 0.75 * s)
+		_dl(p - d * 1.0 * s + sd * 1.85 * s * sgn, p + d * 2.6 * s + sd * 1.8 * s * sgn, dk, 0.75 * s)
+	_prof(p, d, sd, BACK_PROF, s, 0.0, lt)
+	for sgn in [-1.0, 1.0]:
+		_dc(p - d * 4.0 * s + sd * 1.0 * s * sgn, 0.85 * s, lt2)
+		_dc(p + d * 1.9 * s + sd * 1.05 * s * sgn, 0.6 * s, lt2)
+	_dl(p - d * 5.2 * s, p - d * 3.3 * s, dk, 0.45 * s)                              # bruzda zadu
+	_dl(p - d * 3.0 * s, p + d * 2.4 * s, lt2, 0.55 * s)                             # linia grzbietu
+	# szyja: jaśniejszy grzebień, grzywa opadająca na lewą stronę (kosmyki)
+	_dl(nb + nd * 0.3 * s, nk - nd * 0.3 * s, lt, 0.9 * s)
+	_dl(nb - nd * 0.2 * s - ns * 0.35 * s, nk - nd * 0.1 * s - ns * 0.28 * s, mane, 1.05 * s)
+	for k in 5:
+		var mt := 0.3 + float(k) * 0.7
+		_dl(nb + nd * mt * s - ns * 0.5 * s, nb + nd * (mt - 0.45) * s - ns * (1.12 - 0.07 * k) * s, mane, 0.62 * s)
+	_dc(nk + hd * 0.35 * s, 0.5 * s, mane)                                         # grzywka
+	# łeb: grzbiet nosa, łysina, oczy, chrapy
+	_dl(nk + hd * 0.9 * s, nk + hd * 2.7 * s, lt, 0.6 * s)
+	if blaze:
+		_dl(nk + hd * 0.95 * s, nk + hd * 2.9 * s, Color(0.93, 0.91, 0.86), 0.5 * s)
+		_dc(nk + hd * 1.0 * s, 0.38 * s, Color(0.93, 0.91, 0.86))
+	for sgn in [-1.0, 1.0]:
+		_dc(nk + hd * 0.75 * s + hs * 0.98 * s * sgn, 0.24 * s, Color(0.03, 0.03, 0.03))
+		_dc(nk + hd * 3.05 * s + hs * 0.36 * s * sgn, 0.2 * s, Color(0.03, 0.03, 0.03))
+	_dl(nk + hd * 3.3 * s - hs * 0.45 * s, nk + hd * 3.3 * s + hs * 0.45 * s, hc.darkened(0.5) if not pale else Color(0.42, 0.40, 0.40), 0.5 * s)
 
 
-func _horse_top(p: Vector2, d: Vector2, hc: Color) -> void:
+func _horse_top(p: Vector2, d: Vector2, hc: Color, mane := Color(0, 0, 0, 0), blaze := false) -> void:
 	## Koń pociągowy z góry + chomąto na karku i popręg.
 	var sd := d.orthogonal()
 	_soft_ell(p + d * 0.5, d * 9.4, sd * 4.4, 0.035 * hc.a)
 	_lay = LY_UNDER
-	_horse_shape(p - d * 0.4, d, hc, 1.0, 0.0)
+	_horse_shape(p - d * 0.4, d, hc, 1.0, 0.0, mane, blaze)
 	_dl(p + d * 2.4 - sd * 2.4, p + d * 2.4 + sd * 2.4, LEATHER, 1.1)   # chomąto
 	_dl(p + d * 2.7 - sd * 2.0, p + d * 2.7 + sd * 2.0, Color(0.55, 0.42, 0.2, hc.a), 0.35)
 	_dl(p + d * 0.3 - sd * 2.3, p + d * 0.3 + sd * 2.3, LEATHER, 0.65)  # popręg
@@ -4944,8 +5696,8 @@ func _draw_team(anchor: Vector2, td: Vector2, pairs: int, g: int, st: Dictionary
 	for k in pairs:
 		var c := anchor + td * (15.0 + k * 12.0)
 		for sd in [-1.0, 1.0]:
-			var hc: Color = HORSE_COLORS[(g * 3 + k * 2 + (1 if sd > 0.0 else 0)) % HORSE_COLORS.size()]
-			_horse_top(c + ax * 4.4 * sd, td, hc)
+			var tc: Array = HORSE_COATS[[0, 2, 3, 0, 1, 2, 6, 4][(g * 3 + k * 2 + (1 if sd > 0.0 else 0)) % 8]]
+			_horse_top(c + ax * 4.4 * sd, td, tc[0], tc[1], tc[2])
 		_figure(c - ax * 4.4 - td * 0.8, td, st, Vector2.ZERO, 0.8)   # woźnica na lewym koniu
 
 

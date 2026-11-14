@@ -43,6 +43,7 @@ const CONTROLS := [
 		["Right click enemy", "charge with bayonets / sabres"],
 		["H", "halt"],
 		["Q", "infantry square vs cavalry (toggle)"],
+		["X", "march pace: quick (two arrows) / slow (one arrow)"],
 		["Hold Space", "show all regiments and their orders"],
 	]],
 	["Camera & game", [
@@ -182,6 +183,13 @@ func _ready() -> void:
 	_chat_edit.gui_input.connect(_on_chat_key)
 	font = _load_font("EBGaramond.ttf", 520)
 	font_title = _load_font("Cinzel.ttf", 700)
+	# kroje mapy sztabowej: rozstrzelone wersaliki dla miast i tytułu, pochyła antykwa dla wsi i oddziałów
+	font_map_caps = _load_font("Cinzel.ttf", 800)
+	if font_map_caps is FontVariation:
+		(font_map_caps as FontVariation).spacing_glyph = 3
+	font_map_italic = _load_font("EBGaramond.ttf", 640)
+	if font_map_italic is FontVariation:
+		(font_map_italic as FontVariation).variation_transform = Transform2D(Vector2(1.0, 0.0), Vector2(-0.21, 1.0), Vector2.ZERO)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_minimap()
@@ -216,6 +224,8 @@ func _draw_impl() -> void:
 		_after_draw()
 		return
 	var xf := battle.get_viewport().get_canvas_transform()
+	if Terrain.paper > 0.5:
+		_draw_map_title(xf)
 	for s in battle.settlements:
 		_draw_settlement(s, xf)
 	for r in battle.regiments:
@@ -732,6 +742,8 @@ func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos
 			battle.cycle_ammo()
 		"fire_will":
 			battle.toggle_fire_at_will()
+		"pace":
+			battle.toggle_pace()
 		"form_army":
 			battle.form_army()
 		"leave_army":
@@ -1238,11 +1250,6 @@ func _ui_tex(name: String) -> Texture2D:
 	return _portraits[ck]
 
 
-func _banner_texture(team: int) -> Texture2D:
-	## Płótno sztandaru danej strony: assets/ui/fr_banner.png / gb_banner.png
-	return _ui_tex("%s_banner.png" % Battle.NATION_DIRS[Battle.nation(clampi(team, 0, 1))])
-
-
 func _emblem(team: int) -> Texture2D:
 	return _ui_tex("%s_emblem.png" % Battle.NATION_DIRS[Battle.nation(clampi(team, 0, 1))])
 
@@ -1280,7 +1287,14 @@ func _draw_cards() -> void:
 	for g in groups:
 		total += ((g[1] as Array).size() + (1 if g[0] >= 0 else 0)) * (bw + BANNER_GAP) - BANNER_GAP
 	var strip := Rect2(left + (right - left - total) * 0.5, vs.y - BANNER.y - 46.0, total, BANNER.y + 40.0)
-	_panel(strip)
+	_paper_panel(strip)
+	# ciemna drewniana listwa za kartami (karty wyglądają jak wsunięte w stojak)
+	var band := Rect2(strip.position.x + 5.0, strip.position.y + 26.0 + BANNER.y * 0.30, strip.size.x - 10.0, BANNER.y * 0.34)
+	draw_rect(band, Color(0.33, 0.23, 0.14))
+	for k in 5:
+		var gy := band.position.y + band.size.y * (0.12 + 0.19 * k)
+		draw_line(Vector2(band.position.x, gy), Vector2(band.end.x, gy), Color(0.26, 0.18, 0.10, 0.55) if k % 2 == 0 else Color(0.42, 0.30, 0.18, 0.5), 1.0)
+	draw_rect(band, FRAME_DK, false, 1.0)
 	var x := strip.position.x + 8.0
 	var t := Time.get_ticks_msec() / 1000.0
 	var mouse := get_local_mouse_position()
@@ -1297,13 +1311,15 @@ func _draw_cards() -> void:
 			men += r.alive_count()
 			any_sel = any_sel or r.selected
 		var hov := head.has_point(mouse)
-		draw_rect(head, BG3 if hov else BG2)
+		if hov or any_sel:
+			draw_rect(head, Color(INK, 0.14 if hov else 0.08))
 		if g[0] >= 0:
-			draw_rect(Rect2(head.position, Vector2(3, head.size.y)), GOLD if any_sel else GOLD_DIM)
+			draw_rect(Rect2(head.position, Vector2(3, head.size.y)), Color(0.58, 0.14, 0.10) if any_sel else FRAME_GOLD)
+		draw_line(Vector2(head.position.x, head.end.y), head.end, Color(INK, 0.35), 1.0)
 		var label: String = battle.army_name(g[0])
-		_text(_fit(label.to_upper(), 10, gw - 30.0), head.position + Vector2(6, 12.5), 10, GOLD if g[0] >= 0 else DIM, 0, false)
+		_text(_fit(label.to_upper(), 11, gw - 30.0), head.position + Vector2(6, 13.0), 11, INK, 0, false)
 		if gw > 70.0:
-			_text("%d" % men, head.end - Vector2(4, 4.5), 10, CREAM, 2, false)
+			_text("%d" % men, head.end - Vector2(4, 4.0), 11, INK, 2, false)
 		_hits.append([head, "army", g[0]])
 		if g[0] >= 0:
 			var gr := Rect2(Vector2(x, strip.position.y + 26.0 - (5.0 if any_sel else 0.0)), Vector2(bw, BANNER.y))
@@ -1323,209 +1339,177 @@ func _draw_cards() -> void:
 		_tooltip("%s  -  %s" % [tip_r.reg_name, tip_r.unit_type], tip_at)
 
 
+# --- karty pułków na pergaminie: portret jak plama farby na papierze, granatowa tabliczka z liczbą ludzi,
+# po bokach wąskie słupki (zielony - ludzie, niebieski - morale), pod kartą karteczka ze stanem pułku
+const STRIP_PAPER := Color(0.87, 0.79, 0.62)
+const PAPER_CARD := Color(0.95, 0.91, 0.79)
+const FRAME_DK := Color(0.29, 0.20, 0.11)
+const FRAME_GOLD := Color(0.74, 0.60, 0.32)
+const NAVY := Color(0.11, 0.14, 0.28)
+const MEN_GREEN := Color(0.40, 0.62, 0.28)
+const MORALE_BLUE := Color(0.30, 0.48, 0.82)
+const INK_RED := Color(0.62, 0.10, 0.08)
+var _paper: Texture2D
+
+
+func _paper_tex() -> Texture2D:
+	## Pergamin: plamy, włókna i przyciemnione brzegi (liczony raz).
+	if _paper == null:
+		var w := 320
+		var h := 160
+		var img := Image.create(w, h, false, Image.FORMAT_RGB8)
+		var n1 := FastNoiseLite.new()
+		n1.seed = 7
+		n1.frequency = 0.012
+		n1.fractal_octaves = 3
+		var n2 := FastNoiseLite.new()
+		n2.seed = 19
+		n2.frequency = 0.16
+		for y in h:
+			for x in w:
+				var v := 1.0 + n1.get_noise_2d(x, y) * 0.10 + n2.get_noise_2d(x, y * 3.0) * 0.03
+				var edge := minf(minf(x, w - 1 - x) / 26.0, minf(y, h - 1 - y) / 18.0)
+				v *= lerpf(0.84, 1.0, clampf(edge, 0.0, 1.0))
+				img.set_pixel(x, y, Color(STRIP_PAPER.r * v, STRIP_PAPER.g * v, STRIP_PAPER.b * (v - 0.02)))
+		_paper = ImageTexture.create_from_image(img)
+	return _paper
+
+
+func _paper_panel(r: Rect2) -> void:
+	draw_rect(Rect2(r.position + Vector2(3, 5), r.size), Color(0, 0, 0, 0.45))
+	draw_texture_rect(_paper_tex(), r, false)
+	draw_rect(r, FRAME_DK, false, 2.0)
+	draw_rect(r.grow(-4.0), Color(FRAME_DK, 0.35), false, 1.0)
+	_blockers.append(r)
+
+
+func _card_frame(rect: Rect2, sel: bool, hover: bool) -> Rect2:
+	## Ramka karty (ciemny brąz + złota kreska) z jasnym papierem w środku; zwraca pole na portret.
+	var side := 7.0 if rect.size.x >= 36.0 else 4.0
+	var card := Rect2(rect.position.x + side, rect.position.y + 4.0, rect.size.x - side * 2.0, rect.size.y - 30.0)
+	draw_rect(Rect2(card.position + Vector2(2, 3), card.size), Color(0, 0, 0, 0.38))
+	draw_rect(card, FRAME_DK)
+	draw_rect(card.grow(-1.5), Color(1.0, 0.86, 0.45) if sel else FRAME_GOLD)
+	draw_rect(card.grow(-3.0), FRAME_DK)
+	var pic := card.grow(-4.0)
+	draw_rect(pic, PAPER_CARD.lightened(0.06) if hover or sel else PAPER_CARD)
+	return pic
+
+
+func _paper_fade(pic: Rect2) -> void:
+	## Portret wtapia się w papier jak akwarela: dół i boki przechodzą w kolor karty.
+	var c0 := Color(PAPER_CARD, 0.0)
+	var c1 := Color(PAPER_CARD, 0.95)
+	var cm := Color(PAPER_CARD, 0.6)
+	var y0 := pic.position.y + pic.size.y * 0.60
+	draw_polygon(PackedVector2Array([Vector2(pic.position.x, y0), Vector2(pic.end.x, y0), pic.end, Vector2(pic.position.x, pic.end.y)]),
+		PackedColorArray([c0, c0, c1, c1]))
+	var w := pic.size.x * 0.17
+	draw_polygon(PackedVector2Array([pic.position, pic.position + Vector2(w, 0), Vector2(pic.position.x + w, pic.end.y), Vector2(pic.position.x, pic.end.y)]),
+		PackedColorArray([cm, c0, c0, cm]))
+	draw_polygon(PackedVector2Array([Vector2(pic.end.x - w, pic.position.y), Vector2(pic.end.x, pic.position.y), pic.end, Vector2(pic.end.x - w, pic.end.y)]),
+		PackedColorArray([c0, cm, cm, c0]))
+	draw_polygon(PackedVector2Array([pic.position, Vector2(pic.end.x, pic.position.y), Vector2(pic.end.x, pic.position.y + 7.0), Vector2(pic.position.x, pic.position.y + 7.0)]),
+		PackedColorArray([cm, cm, c0, c0]))
+
+
+func _plaque(rect: Rect2, label: String, sel: bool, warn := 0.0) -> void:
+	## Granatowa tabliczka w złotej ramce, nachodząca na dół karty.
+	var pw := minf(rect.size.x - 8.0, 52.0)
+	var pl := Rect2(rect.get_center().x - pw * 0.5, rect.end.y - 37.0, pw, 25.0)
+	draw_rect(Rect2(pl.position + Vector2(1, 2), pl.size), Color(0, 0, 0, 0.4))
+	draw_rect(pl, FRAME_DK)
+	draw_rect(pl.grow(-1.5), Color(1.0, 0.86, 0.45) if sel else FRAME_GOLD)
+	draw_rect(pl.grow(-3.0), NAVY.lerp(Color(0.5, 0.08, 0.08), warn))
+	_text(label, Vector2(pl.get_center().x, pl.end.y - 7.0), 15 if rect.size.x > 40.0 else (12 if rect.size.x > 30.0 else 10), CREAM, 1, false)
+
+
+func _pbar(r: Rect2, frac: float, col: Color) -> void:
+	draw_rect(r.grow(1.0), FRAME_DK)
+	draw_rect(r, Color(0.80, 0.73, 0.57))
+	var h := r.size.y * clampf(frac, 0.0, 1.0)
+	draw_rect(Rect2(r.position.x, r.end.y - h, r.size.x, h), col)
+	draw_rect(Rect2(r.position.x, r.end.y - h, 1.0, h), col.lightened(0.3))
+
+
 func _draw_general(army_id: int, rect: Rect2, sel: bool) -> void:
-	## Karta dowódcy armii: portret generała w złotej ramie; klik zaznacza całą armię.
+	## Karta dowódcy armii: portret generała; klik zaznacza całą armię.
 	var hover := rect.has_point(get_local_mouse_position())
-	draw_rect(Rect2(rect.position + Vector2(2, 3), rect.size), Color(0, 0, 0, 0.45))
-	draw_rect(rect, BG3 if hover else BG2)
+	var pic := _card_frame(rect, sel, hover)
 	var tex := _unit_portrait("general", 0, army_id)
-	var pic := Rect2(rect.position + Vector2(3, 3), Vector2(rect.size.x - 6, rect.size.y - 34))
 	if tex != null:
 		_draw_portrait(tex, pic, 1.25, 0.05)
+		_paper_fade(pic)
 	else:
-		draw_rect(pic, Color(0, 0, 0, 0.3))
-		_text("*", pic.get_center() + Vector2(0, 8), 22, GOLD, 1)
-	draw_rect(pic, GOLD_DIM, false, 1.0)
-	draw_rect(rect, GOLD if sel else GOLD_DIM, false, 2.0 if sel else 1.0)
-	var em := _emblem(0)
-	if em != null:
-		_draw_fit(em, Rect2(rect.get_center().x - 9, pic.end.y + 2, 18, 13))
-	_text("GEN.", Vector2(rect.get_center().x, rect.end.y - 4.0), 9, GOLD, 1, false)
-
-
-const FR_BLUE := Color(0.10, 0.20, 0.52)
-const FR_WHITE := Color(0.93, 0.91, 0.84)
-const FR_RED := Color(0.72, 0.12, 0.12)
-const GB_BLUE := Color(0.08, 0.14, 0.38)
-const GB_RED := Color(0.72, 0.10, 0.12)
-
-
-func _clip_fill(shape: PackedVector2Array, poly: PackedVector2Array, col: Color) -> void:
-	for part in Geometry2D.intersect_polygons(shape, poly):
-		if part.size() >= 3:
-			draw_colored_polygon(part, col)
-
-
-func _flag_fill(shape: PackedVector2Array, a: Rect2, team: int, tint: Color, t: float) -> void:
-	## Płat sztandaru w barwach narodowych: Francja - trójkolor, Wielka Brytania - Union Flag,
-	## Austria - czarno-żółta, Rosja - biała z niebieskim krzyżem św. Andrzeja, Prusy - czarno-biało-czarna.
-	var nat := Battle.nation(team)
-	if nat >= 2:
-		var bands: Array = [[Color(0.08, 0.08, 0.08), Color(0.95, 0.78, 0.15), Color(0.08, 0.08, 0.08)], [], [Color(0.08, 0.08, 0.08), Color(0.94, 0.93, 0.9), Color(0.08, 0.08, 0.08)]][nat - 2]
-		if nat == 3:
-			draw_colored_polygon(shape, Color(0.94, 0.93, 0.9) * tint)
-			var c := a.get_center()
-			for diag in [Vector2(a.size.x * 0.5, a.size.y * 0.5), Vector2(a.size.x * 0.5, -a.size.y * 0.5)]:
-				var d: Vector2 = (diag as Vector2).normalized()
-				var nn := d.orthogonal()
-				var L: float = (diag as Vector2).length() + 10.0
-				var wd := a.size.x * 0.13
-				_clip_fill(shape, PackedVector2Array([c - d * L + nn * wd, c + d * L + nn * wd, c + d * L - nn * wd, c - d * L - nn * wd]), Color(0.1, 0.25, 0.65) * tint)
-		else:
-			var hh := (a.size.y + 2.0) / bands.size()
-			for k in bands.size():
-				var y0 := a.position.y + hh * k
-				_clip_fill(shape, PackedVector2Array([Vector2(a.position.x, y0), Vector2(a.end.x, y0),
-					Vector2(a.end.x, y0 + hh + 0.5), Vector2(a.position.x, y0 + hh + 0.5)]), (bands[k] as Color) * tint)
-	elif nat == 0:
-		var w := a.size.x / 3.0
-		var cols := [FR_BLUE, FR_WHITE, FR_RED]
-		for k in 3:
-			var x := a.position.x + w * k
-			_clip_fill(shape, PackedVector2Array([Vector2(x, a.position.y), Vector2(x + w + 0.5, a.position.y),
-				Vector2(x + w + 0.5, a.end.y + 2), Vector2(x, a.end.y + 2)]), cols[k] * tint)
-	else:
-		draw_colored_polygon(shape, GB_BLUE * tint)
-		var c := a.get_center()
-		var hw := a.size.x * 0.5
-		var hh := a.size.y * 0.5
-		# ukośne krzyże (białe szersze, czerwone węższe)
-		for diag in [Vector2(hw, hh), Vector2(hw, -hh)]:
-			var d: Vector2 = diag.normalized()
-			var n := d.orthogonal()
-			var L: float = (diag as Vector2).length() + 10.0
-			for spec in [[0.17, FR_WHITE], [0.06, GB_RED]]:
-				var wd: float = a.size.x * spec[0]
-				_clip_fill(shape, PackedVector2Array([c - d * L + n * wd, c + d * L + n * wd, c + d * L - n * wd, c - d * L - n * wd]), (spec[1] as Color) * tint)
-		# krzyż prosty
-		for spec in [[0.24, FR_WHITE], [0.14, GB_RED]]:
-			var wd: float = a.size.x * spec[0]
-			_clip_fill(shape, PackedVector2Array([Vector2(c.x - wd, a.position.y), Vector2(c.x + wd, a.position.y),
-				Vector2(c.x + wd, a.end.y + 2), Vector2(c.x - wd, a.end.y + 2)]), (spec[1] as Color) * tint)
-			_clip_fill(shape, PackedVector2Array([Vector2(a.position.x, c.y - wd * 0.8), Vector2(a.end.x, c.y - wd * 0.8),
-				Vector2(a.end.x, c.y + wd * 0.8), Vector2(a.position.x, c.y + wd * 0.8)]), (spec[1] as Color) * tint)
-	# fałdy płótna: delikatne pionowe cienie, lekko falujące
-	var folds := 3
-	for k in folds:
-		var fx := a.position.x + a.size.x * (k + 0.5) / folds + sin(t * 1.3 + k * 2.0) * 1.5
-		_clip_fill(shape, PackedVector2Array([Vector2(fx, a.position.y), Vector2(fx + a.size.x * 0.12, a.position.y),
-			Vector2(fx + a.size.x * 0.12, a.end.y + 2), Vector2(fx, a.end.y + 2)]), Color(0, 0, 0, 0.12))
+		_text("*", pic.get_center() + Vector2(0, 8), 22, INK, 1, false)
+	_plaque(rect, "GEN.", sel)
 
 
 func _draw_banner(r: Regiment, rect: Rect2, t: float) -> void:
-	## Pionowy sztandar: drzewce z poprzeczką, płat w barwach strony, jaskółczy ogon u dołu.
+	## Karta pułku w dolnym pasku: portret na papierze, tabliczka z liczbą ludzi, słupki ludzi i morale, stan pod kartą.
 	var routing := r.state == Regiment.State.ROUTING
 	var hover := rect.has_point(get_local_mouse_position())
-	var cloth := r.color.darkened(0.25)
-	if routing:
-		cloth = cloth.lerp(Color(0.55, 0.08, 0.08), 0.5 + 0.5 * sin(t * 8.0))
-	elif hover:
-		cloth = cloth.lightened(0.12)
-	var x0 := rect.position.x
-	var x1 := rect.end.x
-	var top := rect.position.y + 5.0
-	var tail := rect.end.y - 16.0
-	var tip := rect.end.y - 4.0
 	var cx := rect.get_center().x
-	var shape := PackedVector2Array([Vector2(x0, top), Vector2(x1, top), Vector2(x1, tip), Vector2(cx, tail), Vector2(x0, tip)])
-	var shadow := PackedVector2Array()
-	for p in shape:
-		shadow.append(p + Vector2(2, 3))
-	var tex := _banner_texture(r.team)
-	if tex != null:
-		# płótno z grafiki (z drążkiem i frędzlami); kolor modulowany przy rozbiciu / najechaniu
-		var mod := Color.WHITE
-		if routing:
-			mod = Color(1, 0.45, 0.45).lerp(Color.WHITE, 0.5 + 0.5 * sin(t * 8.0))
-		elif hover or r.selected:
-			mod = Color(1.15, 1.12, 1.05)
-		var full := Rect2(x0 - 3.0, top - 4.0, rect.size.x + 6.0, rect.end.y - top + 4.0)
-		draw_texture_rect(tex, Rect2(full.position + Vector2(2, 3), full.size), false, Color(0, 0, 0, 0.4))
-		draw_texture_rect(tex, full, false, mod)
-		if r.selected:
-			draw_line(Vector2(x0, top + 1), Vector2(x1, top + 1), GOLD, 2.0)
-	else:
-		draw_colored_polygon(shadow, Color(0, 0, 0, 0.45))
-		var tint := Color.WHITE
-		if routing:
-			tint = Color(1, 0.5, 0.5).lerp(Color.WHITE, 0.5 + 0.5 * sin(t * 8.0))
-		elif hover:
-			tint = Color(1.12, 1.12, 1.12)
-		_flag_fill(shape, Rect2(x0, top, rect.size.x, tip - top), r.team, tint, t + rect.position.x * 0.05)
-		draw_rect(Rect2(x0, top, rect.size.x, 3.0), Color(GOLD_DIM, 0.8))
-		var outline := shape.duplicate()
-		outline.append(shape[0])
-		draw_polyline(outline, GOLD if r.selected else Color(GOLD_DIM, 0.9), 2.0 if r.selected else 1.0)
-		# drzewce: poprzeczka z gałkami i grot
-		draw_line(Vector2(x0 - 3, top - 1), Vector2(x1 + 3, top - 1), Color(0.42, 0.30, 0.16), 3.0)
-		draw_circle(Vector2(x0 - 3, top - 1), 2.2, GOLD)
-		draw_circle(Vector2(x1 + 3, top - 1), 2.2, GOLD)
-		draw_colored_polygon(PackedVector2Array([Vector2(cx - 3, top - 2), Vector2(cx, top - 7), Vector2(cx + 3, top - 2)]), GOLD)
-	# portret jednostki lub symbol sztabowy
-	var inset := 8.0 if rect.size.x >= 36.0 else 6.0
-	var pic := Rect2(x0 + inset, top + 6, rect.size.x - inset * 2.0, minf((rect.size.x - inset * 2.0) * 1.9, 102.0))
+	var pulse := (0.5 + 0.5 * sin(t * 8.0)) if routing else 0.0
+	var pic := _card_frame(rect, r.selected, hover)
 	var portrait := _unit_portrait(r.unit_key, r.team, r.reg_name.hash())
 	if portrait != null:
-		draw_rect(pic.grow(1.0), Color(0, 0, 0, 0.55))
-		draw_rect(pic, Color(0.16, 0.14, 0.12, 0.85))
-		_draw_portrait(portrait, pic, 1.12, -0.07)   # zsunięty niżej - czapki nie ucinane
-		draw_rect(pic.grow(1.0), Color(GOLD_DIM, 0.9), false, 1.0)
+		_draw_portrait(portrait, pic, 1.12, -0.05)   # zsunięty niżej - czapki nie ucinane
+		_paper_fade(pic)
 	else:
-		draw_rect(pic, Color(0, 0, 0, 0.18))
 		var symw := minf(28.0, pic.size.x - 6.0)
-		var sym := Rect2(pic.get_center() - Vector2(symw * 0.5, symw * 0.32), Vector2(symw, symw * 0.64))
-		draw_rect(sym, Color(1, 1, 1, 0.9), false, 1.2)
-		_unit_symbol(sym, r.kind, r.unit_key, Color(1, 1, 1, 0.9))
-	if r.selected:
-		draw_rect(pic, GOLD, false, 1.5)
-	var y := pic.end.y + 15.0
-	_text("%d" % r.alive_count(), Vector2(cx, y), 14 if rect.size.x > 30 else 11, CREAM, 1)
-	# pionowe paski wzdłuż krawędzi płatu: ludzie (lewy) i morale (prawy)
-	var bar_top := top + 6.0
-	var bar_h := tip - 10.0 - bar_top
-	var bwid := inset - 4.0
-	_vbar(Rect2(x0 + 2, bar_top, bwid, bar_h), r.health_frac(), GOOD)
-	_vbar(Rect2(x1 - 2 - bwid, bar_top, bwid, bar_h), r.morale / 100.0, MORALE)
-	if r.march_mode and r.state == Regiment.State.MOVING:
-		_text("road", Vector2(cx, y + 14.0), 9, GOLD, 1)
-	# stan pod sztandarem
+		var sym := Rect2(pic.get_center() - Vector2(symw * 0.5, symw * 0.32 + 8.0), Vector2(symw, symw * 0.64))
+		draw_rect(sym, INK, false, 1.2)
+		_unit_symbol(sym, r.kind, r.unit_key, INK)
+	if routing:
+		draw_rect(pic, Color(0.7, 0.1, 0.08, 0.15 + 0.25 * pulse))
+	# słupki przy krawędziach karty: ludzie (lewy, zielony) i morale (prawy, niebieski)
+	var bwid := 4.0 if rect.size.x >= 36.0 else 2.0
+	var bar := Rect2(rect.position.x + 1.0, rect.position.y + 12.0, bwid, rect.size.y - 50.0)
+	_pbar(bar, r.health_frac(), MEN_GREEN)
+	_pbar(Rect2(rect.end.x - 1.0 - bwid, bar.position.y, bwid, bar.size.y), r.morale / 100.0, MORALE_BLUE)
+	_plaque(rect, "%d" % r.alive_count(), r.selected, pulse * 0.8)
+	# stan pułku: karteczka pod kartą
 	var st := ""
-	var sc2 := DIM
+	var sc2 := INK
 	match r.state:
 		Regiment.State.MOVING:
-			st = "column" if r._in_column else "march"
+			st = "road" if r.march_mode else ("column" if r._in_column else "march")
 		Regiment.State.CHARGING:
 			st = "charge"
-			sc2 = BAD
+			sc2 = INK_RED
 		Regiment.State.MELEE:
 			st = "melee"
-			sc2 = BAD
+			sc2 = INK_RED
 		Regiment.State.ROUTING:
 			st = "ROUT"
-			sc2 = BAD
+			sc2 = INK_RED
 		_:
 			if r.square:
 				st = "square"
-				sc2 = GOLD
 			elif r.fire_target != null:
 				st = "firing"
-				sc2 = MORALE
 			elif r.garrisoned:
 				st = "garrison"
-				sc2 = GOOD
 	if r.in_water_ratio > 0.2:
 		st = "water!"
-		sc2 = Color(0.5, 0.75, 1.0)
+		sc2 = Color(0.10, 0.25, 0.55)
 	elif r.is_surrounded():
 		st = "SURROUNDED"
-		sc2 = BAD
+		sc2 = INK_RED
 	elif r.is_flanked():
 		st = "flanked"
-		sc2 = BAD
+		sc2 = INK_RED
 	if st != "" and rect.size.x >= 34.0:
-		_text(_fit(st, 8, rect.size.x + 4.0), Vector2(cx, rect.end.y + 9.0), 8, sc2, 1, false)
-	elif st != "" and sc2 == BAD:
-		draw_circle(Vector2(cx, rect.end.y + 6.0), 2.5, BAD)
+		var label := _fit(st, 10, rect.size.x + 2.0)
+		var tw := _tw(label, 10) + 12.0
+		var tag := Rect2(cx - tw * 0.5, rect.end.y - 9.0, tw, 15.0)
+		draw_rect(Rect2(tag.position + Vector2(1, 2), tag.size), Color(0, 0, 0, 0.3))
+		draw_rect(tag, PAPER_CARD)
+		draw_rect(tag, Color(FRAME_DK, 0.8), false, 1.0)
+		_text(label, Vector2(cx, tag.end.y - 4.0), 10, sc2, 1, false)
+	elif st != "" and sc2 == INK_RED:
+		draw_circle(Vector2(cx, rect.end.y - 3.0), 3.0, INK_RED)
 
 
 func _draw_portrait(tex: Texture2D, dst: Rect2, zoom := 1.12, anchor_y := 0.06, mod := Color.WHITE) -> void:
@@ -1542,12 +1526,6 @@ func _draw_portrait(tex: Texture2D, dst: Rect2, zoom := 1.12, anchor_y := 0.06, 
 		draw_texture_rect_region(tex, d2, Rect2(src_pos, Vector2(src_size.x, src_size.y - gap)), mod)
 		return
 	draw_texture_rect_region(tex, dst, Rect2(src_pos, src_size), mod)
-
-
-func _vbar(r: Rect2, frac: float, col: Color) -> void:
-	draw_rect(r, Color(0, 0, 0, 0.55))
-	var h := r.size.y * clampf(frac, 0.0, 1.0)
-	draw_rect(Rect2(r.position.x, r.end.y - h, r.size.x, h), col)
 
 
 func _tooltip(s: String, at: Vector2) -> void:
@@ -1664,6 +1642,10 @@ func _draw_unit_panel() -> void:
 		upper.append(["Form army (G)", "form_army", false])
 	if in_army and sel.size() > 1:
 		upper.append(["Leave army (U)", "leave_army", false])
+	var all_slow := true
+	for r in sel:
+		all_slow = all_slow and r.slow_pace
+	upper.append(["»  Slow (X)" if all_slow else "»»  March (X)", "pace", all_slow])
 	var inf_sel := false
 	var fmode := 0
 	for r in sel:
@@ -2598,9 +2580,124 @@ func _draw_settlement_icon(c: Vector2, city: bool, oc: Color, a: float, sel: boo
 			draw_rect(Rect2(pole + Vector2(PX * 0.67 + fx * PX * 0.9, fy * PX * 0.75 + sin(battle.sim_time * 4.0 + fx) * 0.8), Vector2(PX * 0.9, PX * 0.75)), Color(fc, a))
 
 
+# ================================================================== stara mapa sztabowa (kamera daleko)
+
+var font_map_caps: Font
+var font_map_italic: Font
+const INK := Color(0.15, 0.11, 0.08)
+const PAPER := Color(0.93, 0.87, 0.73)
+
+
+func _map_text(f: Font, s: String, pos: Vector2, size: int, col: Color, align := 1) -> void:
+	## Napis na mapie: atrament bez czarnej obwódki, pod spodem poświata papieru, żeby kreski terenu go nie przecinały.
+	var w := f.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var p := pos
+	if align == 1:
+		p.x -= w * 0.5
+	elif align == 2:
+		p.x -= w
+	draw_rect(Rect2(p.x - 3.0, p.y - size * 0.82, w + 6.0, size * 1.08), Color(PAPER, 0.62 * col.a))   # wymazane miejsce pod napis
+	draw_string_outline(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 3, Color(PAPER, 0.7 * col.a))
+	draw_string(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+
+
+func _draw_settlement_paper(s: Settlement, sp: Vector2, z: float) -> void:
+	## Osada na mapie: domy jako czarne prostokąciki, mury miasta konturem, nazwa krojem z epoki,
+	## chorągiewka w barwie właściciela.
+	var a := Terrain.paper
+	var ink := Color(INK, a)
+	for hs in s.houses:
+		var hp: Vector2 = hs[0]
+		var sz: Vector2 = (hs[1] as Vector2) * z
+		sz = Vector2(maxf(sz.x, 2.2), maxf(sz.y, 2.2))
+		draw_set_transform(sp + hp * z, float(hs[2]), Vector2.ONE)
+		draw_rect(Rect2(-sz * 0.5, sz), ink)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if s.wall_pts.size() > 2:
+		var wp := PackedVector2Array()
+		for q in s.wall_pts:
+			wp.append(sp + q * z)
+		draw_polyline(wp, ink, 1.4, true)
+	var oc := Battle.owner_color(s.faction)
+	var sel := s == battle.selected_settlement
+	if sel:
+		draw_arc(sp, s.radius * z + 5.0, 0, TAU, 48, Color(0.62, 0.20, 0.12, a), 1.6)
+	var ty := sp.y + s.radius * z + (17.0 if s.is_city else 13.0)
+	var title := s.s_name.to_upper() if s.is_city else s.s_name
+	var f: Font = font_map_caps if s.is_city else font_map_italic
+	var size := 15 if s.is_city else 15
+	_map_text(f, title, Vector2(sp.x, ty), size, ink)
+	var tw := f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	# chorągiewka właściciela przed nazwą
+	var fp := Vector2(sp.x - tw * 0.5 - 12.0, ty - 9.0)
+	draw_line(fp + Vector2(0, -2), fp + Vector2(0, 9), ink, 1.0)
+	draw_colored_polygon(PackedVector2Array([fp + Vector2(0.5, -2), fp + Vector2(8, 0.5), fp + Vector2(0.5, 3)]), Color(oc.darkened(0.1), a))
+	if s.contested:
+		_map_text(font_map_italic, "engaged", Vector2(sp.x, ty + 12.0), 11, Color(0.55, 0.14, 0.10, a))
+	elif z > 0.15 or sel:
+		_map_text(font_map_italic, "+%d a minute" % int(s.income * 60.0), Vector2(sp.x, ty + 12.0), 10, Color(0.36, 0.27, 0.16, a * 0.9))
+
+
+func _draw_unit_paper(r: Regiment, sp: Vector2, col: Color, t: float) -> void:
+	## Oddział na mapie: kreska linii bojowej w barwie strony (długość = stan oddziału), obwiedziona atramentem.
+	## Piechota - pełna kreska, jazda - kreska z ukośnym przecięciem, artyleria - krótka kreska z kropkami dział.
+	var a := Terrain.paper
+	var fd := Vector2.from_angle(r.facing)
+	var side := fd.orthogonal()
+	var routing := r.state == Regiment.State.ROUTING
+	var half := (6.0 + 9.0 * r.health_frac()) * (0.7 if r.kind == "art" else 1.0)
+	var th := 3.2
+	var body := col.darkened(0.12)
+	if routing:
+		body = body.lerp(PAPER, 0.45 + 0.25 * sin(t * 10.0))
+	var quad := PackedVector2Array([sp - side * half - fd * th, sp + side * half - fd * th, sp + side * half + fd * th, sp - side * half + fd * th])
+	draw_colored_polygon(quad, Color(body, a))
+	quad.append(quad[0])
+	draw_polyline(quad, Color(0.80, 0.56, 0.12, a) if r.selected else Color(INK, a), 2.4 if r.selected else 1.1, true)
+	if r.kind == "cav":
+		draw_line(sp - side * half * 0.6 - fd * th, sp + side * half * 0.6 + fd * th, Color(PAPER, a), 1.6, true)
+	elif r.kind == "art":
+		for k in [-1.0, 1.0]:
+			draw_circle(sp + side * half * 0.55 * k + fd * (th + 3.5), 1.6, Color(INK, a))
+	# kierunek frontu
+	draw_line(sp + fd * th, sp + fd * (th + 6.0), Color(INK, a), 1.1, true)
+	if r.state == Regiment.State.MELEE:
+		_crossed_sabres(sp + Vector2(0, -18), a)
+	var since := battle.sim_time - r.last_fire_time
+	if since < 1.1:
+		draw_circle(sp + fd * (th + 9.0), 3.0 + since * 5.0, Color(0.35, 0.33, 0.30, a * 0.45 * (1.0 - since / 1.1)))   # dym salwy
+	if battle.cam.zoom.x > 0.15 or r.selected or battle.show_all:
+		var name_col := Color(0.52, 0.14, 0.10, a) if r.team != 0 else Color(0.12, 0.17, 0.38, a)
+		_map_text(font_map_italic, r.reg_name + ("  (routed)" if routing else ""), Vector2(sp.x, sp.y + 19.0), 11, name_col)
+
+
+func _draw_map_title(xf: Transform2D) -> void:
+	## Tytuł arkusza i podziałka - jak na sztabowych planach bitew.
+	var a := Terrain.paper
+	var t := battle.terrain
+	if t == null or t.sites.is_empty():
+		return
+	var top := xf * Vector2(battle.map_size.x * 0.5, 640.0)
+	_map_text(font_map_caps, "PLAN OF THE BATTLEFIELD", top, 19, Color(INK, a))
+	_map_text(font_map_italic, "in the country about %s" % str(t.sites[0][2]), top + Vector2(0, 17), 14, Color(INK, a * 0.9))
+	# podziałka: 2000 jednostek świata = 200 kroków
+	var a0 := xf * Vector2(760.0, battle.map_size.y - 640.0)
+	var a1 := xf * Vector2(2760.0, battle.map_size.y - 640.0)
+	draw_line(a0, a1, Color(INK, a), 1.2)
+	for k in 5:
+		var q := a0.lerp(a1, k / 4.0)
+		draw_line(q, q + Vector2(0, -5), Color(INK, a), 1.2)
+	_map_text(font_map_italic, "Scale of 200 paces", (a0 + a1) * 0.5 + Vector2(0, 14), 11, Color(INK, a * 0.9))
+
+
 func _draw_settlement(s: Settlement, xf: Transform2D) -> void:
 	var sp := xf * s.position
 	if not get_rect().grow(120).has_point(sp):
+		return
+	if Terrain.paper > 0.5:
+		if s.capture > 0.0 and s.capture_team >= 0:
+			draw_arc(sp, maxf(s.radius * battle.cam.zoom.x, 18.0) + 4.0, -PI * 0.5, -PI * 0.5 + TAU * s.capture, 48, Battle.owner_color(s.capture_team).darkened(0.15), 3.0)
+		_draw_settlement_paper(s, sp, battle.cam.zoom.x)
 		return
 	var z := battle.cam.zoom.x
 	var oc := Battle.owner_color(s.faction)
@@ -2761,6 +2858,9 @@ func _draw_icon(r: Regiment, xf: Transform2D, t: float) -> void:
 	var routing := r.state == Regiment.State.ROUTING
 	if routing:
 		col = col.lerp(Color.WHITE, 0.35 + 0.35 * sin(t * 10.0))
+	if Terrain.paper > 0.5:
+		_draw_unit_paper(r, sp, col, t)
+		return
 	var portrait := _unit_portrait(r.unit_key, r.team, r.reg_name.hash())
 	_draw_unit_card(r, sp, portrait, col, a)
 	var since := battle.sim_time - r.last_fire_time
@@ -2782,7 +2882,6 @@ func _draw_icon(r: Regiment, xf: Transform2D, t: float) -> void:
 			label += "  - ROUTING"
 		_text(label, Vector2(sp.x, y + 24.0), 12, Color(CREAM, a), 1)
 		_text("%d men" % r.alive_count(), Vector2(sp.x, y + 37.0), 10, Color(DIM, a * 0.9), 1)
-
 
 
 const CARD := Vector2(30, 36)

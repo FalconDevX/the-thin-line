@@ -16,6 +16,18 @@ uniform sampler2D ford_tex : filter_linear;        // płycizna (bród) przy mos
 uniform sampler2D farm_tex : filter_nearest;       // R = uprawy, G = kierunek zagonów (kąt/2π), B = rdzeń osady
 uniform sampler2D farm_lin : filter_linear;        // ta sama mapa, wygładzona (przejścia pikseli)
 uniform sampler2D detail_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D height_tex : filter_linear;      // rzeźba terenu 0..1 (siatka co 32 jednostki, węzły w rogach)
+uniform vec2 height_scale = vec2(0.0000833, 0.000125);
+uniform vec2 height_texel = vec2(0.0027, 0.004);
+uniform float relief_k = 1.0;                      // siła cieniowania rzeźby
+uniform float contrast = 1.06;                     // kontrast końcowy
+uniform float cloud_k = 0.15;                      // głębokość cieni chmur
+uniform float road_t = 0.36;                       // próg maski drogi: wyższy = węższa droga na obrazie
+uniform float row_k = 1.0;                         // widoczność rzędów i bruzd na polach (0 = gładkie pola)
+uniform float field_whole = 0.16;                  // udział bloków będących jednym dużym polem
+uniform float water_dull = 0.0;                    // 0 = błękitna woda z palety, 1 = woda "z lotu ptaka": stalowa toń, odbicie nieba, smugi nurtu, łachy
+uniform float paper = 0.0;                         // 0 = teren, 1 = stara mapa sztabowa (kamera daleko)
+uniform float field_scale = 1.0;                   // skala zagonów i pól w bloku
 uniform vec2 map_size = vec2(12000.0, 8000.0);
 uniform vec2 data_texel = vec2(0.00133, 0.002);
 uniform vec2 farm_scale = vec2(0.0000833, 0.000125);
@@ -79,8 +91,9 @@ const vec2 WIND_DIR = vec2(0.91, 0.41);
 float gust(vec2 wp) {
 	// podmuchy: szerokie fronty sunące z wiatrem po polach + drobniejsze zmarszczki na ich grzbietach
 	vec2 wd = WIND_DIR;
-	float front = textureLod(detail_tex, (wp - wd * TIME * 42.0) / 620.0, 0.0).r;
-	float ripple = textureLod(detail_tex, (wp - wd * TIME * 64.0 + vec2(77.0, 13.0)) / 170.0, 0.0).r;
+	float gl = log2(max(pix, 1.0));       // z daleka gładsza mipmapa: bez migotania szumu na grubej siatce pikseli
+	float front = textureLod(detail_tex, (wp - wd * TIME * 42.0) / 620.0, gl).r;
+	float ripple = textureLod(detail_tex, (wp - wd * TIME * 64.0 + vec2(77.0, 13.0)) / 170.0, gl).r;
 	return smoothstep(0.40, 0.72, front) * (0.5 + 0.5 * ripple) * wind;
 }
 
@@ -155,6 +168,10 @@ float fvor(vec2 q, out ivec2 cid, out vec2 seed) {
 
 float lum3(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
+float hgt(vec2 wp) {
+	return texture(height_tex, wp * height_scale + height_texel * 0.5).r;
+}
+
 void fragment() {
 	vec2 wp_raw = UV * map_size;
 	vec2 cell = floor(wp_raw / pix);
@@ -166,6 +183,7 @@ void fragment() {
 	float d_grain = detail(wp, 6.0);
 	// ile jednostek świata przypada na piksel: drobne detale (kwiaty, trzciny, iskry) gasną z daleka
 	float px = max(fwidth(wp_raw.x), pix * 0.5);
+	float ppx = max(fwidth(wp_raw.x), 0.25);          // jednostki świata na piksel ekranu (dla rysunku mapy sztabowej)
 	float near = 1.0 - smoothstep(0.8, 2.5, px);
 	float aa = smoothstep(2.5, 6.0, pix);    // wygaszenie drobnych wzorów z daleka (bez moiré)
 
@@ -185,8 +203,11 @@ void fragment() {
 	float dryp = smoothstep(0.60, 0.66, pn);
 	float lushp = smoothstep(0.40, 0.34, pn);
 	vec3 col = mix(grass_dark, grass_light, clamp(g * 0.75 + d_big * 0.35 - 0.05, 0.0, 1.0));
-	col = mix(col, grass_dry, max(dryp * 0.5, dry * 0.55));
-	col = mix(col, grass_wet, clamp(wet * 0.75 + lushp * 0.4, 0.0, 1.0));
+	float elev = hgt(wp) + (d_mid - 0.5) * 0.03;
+	float high = smoothstep(0.58, 0.80, elev);
+	float lowland = 1.0 - smoothstep(0.24, 0.42, elev);
+	col = mix(col, grass_dry, max(max(dryp * 0.5, dry * 0.55), high * 0.38));
+	col = mix(col, grass_wet, clamp(wet * 0.75 + lushp * 0.4 + lowland * 0.32, 0.0, 1.0));
 	float heath = (1.0 - smoothstep(0.02, 0.3, farm_px.r)) * smoothstep(0.54, 0.60, detail_s(wq + vec2(1300.0, 90.0), 2200.0));
 	col = mix(col, heath_c * (0.85 + 0.3 * step(0.55, detail(wp + vec2(7.0, 3.0), 5.0))), heath * 0.6);
 	col *= 0.90 + 0.20 * d_mid;
@@ -208,7 +229,12 @@ void fragment() {
 	col = mix(col, flower_c, flower * 0.6);
 	float gst = gust(wp);
 
-	// --- działki i zagony
+	// --- działki rolne. Trzy poziomy podziału, jak w prawdziwym krajobrazie rolniczym:
+	//   blok (komórka Voronoi o zawirowanych granicach, obwiedziona żywopłotem) - ma jeden kierunek zagonów,
+	//   zgodny z okolicą (promieniście od wsi, w poprzek drogi, po warstwicy na stoku);
+	//   zagon - pas przez cały blok, różnej szerokości;
+	//   pole - odcinek zagonu o własnej długości, uprawie i odcieniu. Sąsiednie pola dzieli miedza, czasem
+	//   polna dróżka albo szpaler krzewów. Część bloków to jedno duże pole albo pastwisko.
 	vec2 q = wp + fwarp(wp);
 	ivec2 cid;
 	vec2 seed;
@@ -222,29 +248,50 @@ void fragment() {
 	float in_core = smoothstep(0.4, 0.6, farm_px.b + (detail(wp + vec2(222.0, 0.0), 420.0) - 0.5) * 1.1 + (d_mid - 0.5) * 0.4 + (d_fine - 0.5) * 0.2);       // w obrębie zabudowy bez pól (zagrody rysuje osada)
 	enclosed *= 1.0 - in_core;
 	cultiv *= 1.0 - in_core;
-	float ang = fmc.g * 6.2831853 + (hs.x - 0.5) * 0.7;
+	float ang = fmc.g * 6.2831853 + (hs.x - 0.5) * 0.5;
 	vec2 fdir = vec2(cos(ang), sin(ang));                     // długa oś zagonów
 	vec2 fnrm = vec2(-fdir.y, fdir.x);
-	float strip_w = mix(24.0, 66.0, hs2.x) * mix(2.2, 1.0, farm);
-	if (hs2.y < 0.28) { strip_w = 100000.0; }                // całe pole bez podziału
+	bool whole = hs2.y < field_whole;                                // cały blok jednym polem
+	float pad = cultiv > 0.5 ? 1.0 : 2.0;                     // pastwiska dzielą się na większe kwatery
+	float strip_w = mix(78.0, 168.0, hs2.x) * pad * field_scale;
 	float s = dot(q - seed, fnrm);
-	float k = floor(s / strip_w);
-	float fs = (s / strip_w - k) * strip_w;
-	vec2 hk = hcell(cid + ivec2(int(k) * 17, int(k) * 31), 3);
+	float k = whole ? 0.0 : floor(s / strip_w);
+	float fs = whole ? 10000.0 : s - k * strip_w;             // odległość od dolnej krawędzi zagonu
+	ivec2 kid = cid + ivec2(int(k) * 17, int(k) * 31);
+	vec2 hk = hcell(kid, 3);
+	float plen = mix(180.0, 470.0, hk.x) * pad * field_scale;
+	float tl = dot(q - seed, fdir) + hk.y * plen;
+	float m = whole ? 0.0 : floor(tl / plen);
+	float flen = whole ? 10000.0 : tl - m * plen;
+	ivec2 pid = kid + ivec2(int(m) * 101, int(m) * 57);
+	vec2 hp = hcell(pid, 4);
+	vec2 hp2 = hcell(pid, 5);
+	float pd = min(min(fs, strip_w - fs), min(flen, plen - flen));   // odległość od granicy pola
+	// uprawy: 0 zboże dojrzewające, 1 orka, 2 warzywa, 3 łąka kośna, 4 pastwisko, 5 ściernisko, 6 ugór, 7 zielone zboże
 	int crop = 4;
 	if (cultiv > 0.5) {
-		crop = hk.x < crop_cum.x ? 0 : (hk.x < crop_cum.y ? 1 : (hk.x < crop_cum.z ? 2 : (hk.x < crop_cum.w ? 3 : 4)));
+		crop = hp.x < crop_cum.x ? 0 : (hp.x < crop_cum.y ? 1 : (hp.x < crop_cum.z ? 2 : (hp.x < crop_cum.w ? 3 : 4)));
+		if (crop == 0 && hp2.x < 0.30) { crop = 5; }
+		else if (crop == 1 && hp2.x < 0.36) { crop = 6; }
+		else if (crop == 2 && hp2.x < 0.55) { crop = 7; }
 	} else {
-		crop = hs2.x < 0.4 ? 3 : 4;
+		crop = hp.x < 0.24 ? 3 : 4;
 	}
-	float t_across = dot(q, fnrm);
-	float t_along = dot(q, fdir);
-	float tone = 0.93 + 0.14 * hk.y;                          // każdy zagon trochę inny
+	// większość pól orze się wzdłuż zagonu, niektóre w poprzek
+	bool across = hp2.y < 0.22;
+	vec2 rdir = across ? fnrm : fdir;
+	vec2 rnrm = across ? fdir : fnrm;
+	float t_across = dot(q, rnrm);
+	float t_along = dot(q, rdir);
+	float tone = 0.88 + 0.22 * hp.y;                          // każde pole ma własny odcień
+	vec3 ptint = mix(vec3(1.05, 1.0, 0.92), vec3(0.95, 1.0, 1.04), hp2.y);
 	vec3 fcol;
 	if (crop == 0) {          // zboże: złote rzędy
 		// łan faluje: rzędy kłosów wyginają się w podmuchu, a położone zboże łapie światło
-		float sway = sin(t_along * 0.11 + TIME * 2.6 + gst * 5.0) * gst * 1.6;
+		// kołysanie rzędów tylko z bliska: na grubszej siatce pikseli ułamkowe przesunięcie przeskakiwało całym wzorem pola
+		float sway = sin(t_along * 0.11 + TIME * 2.6 + gst * 5.0) * gst * 1.6 * (1.0 - smoothstep(1.0, 2.0, pix));
 		float rows = mix(step(0.5, fract((t_across + sway) / 5.0)), 0.5, aa);
+		rows = mix(0.5, rows, row_k);
 		fcol = crop_wheat * tone * (0.88 + 0.16 * rows) * (0.94 + 0.12 * d_fine);
 		fcol = mix(fcol, crop_wheat * 1.12, step(0.86, d_grain) * near * 0.5);
 		fcol = mix(fcol, crop_wheat * vec3(1.26, 1.24, 1.12), gst * 0.42) * (1.0 - 0.07 * wind * (1.0 - gst));
@@ -252,7 +299,7 @@ void fragment() {
 			// z bliska: pojedyncze kłosy. Źdźbło stoi w miejscu (podstawa), a kłos na jego końcu pochyla się
 			// z wiatrem - mocniej w podmuchu - i kołysze we własnym rytmie; sąsiednie kłosy zachodzą na siebie.
 			vec2 qr = q + (wp_raw - wp);          // kłosy w pełnej rozdzielczości, nie w siatce pikseli terenu
-			vec2 gcell = vec2(dot(qr, fnrm) / 2.5, dot(qr, fdir) / 2.2);
+			vec2 gcell = vec2(dot(qr, rnrm) / 2.5, dot(qr, rdir) / 2.2);
 			vec2 gi = floor(gcell);
 			vec2 wperp = vec2(-WIND_DIR.y, WIND_DIR.x);
 			float stalk = 0.0;
@@ -263,7 +310,7 @@ void fragment() {
 					vec2 ci = gi + vec2(float(ox), float(oy));
 					vec2 hh = hcell(ivec2(ci), 7);
 					vec2 bg = ci + 0.5 + (hh - 0.5) * 0.7;
-					vec2 base = fnrm * bg.x * 2.5 + fdir * bg.y * 2.2;
+					vec2 base = rnrm * bg.x * 2.5 + rdir * bg.y * 2.2;
 					float ph = hh.x * 6.2831853;
 					float sw = sin(TIME * (2.3 + hh.y * 1.2) + ph - dot(base, WIND_DIR) * 0.25);
 					vec2 lean = WIND_DIR * (0.45 + (1.7 * gst + 0.38 * sw * (0.35 + gst)) * wind)
@@ -292,32 +339,72 @@ void fragment() {
 		}
 	} else if (crop == 1) {   // orka: ciemne i jasne bruzdy
 		float rows = mix(step(0.5, fract(t_across / 6.0)), 0.5, aa);
+		rows = mix(0.5, rows, row_k);
 		fcol = crop_plough * tone * (0.78 + 0.30 * rows) * (0.92 + 0.16 * d_fine);
 		float puddle = smoothstep(0.70, 0.74, detail(wp + vec2(400.0, 60.0), 40.0)) * mud;
 		fcol = mix(fcol, water_a * 0.8, puddle * 0.7);
 	} else if (crop == 2) {   // warzywa: zielone rzędy kępek na ciemnej ziemi
-		vec2 rc = vec2(fract(t_across / 9.0), fract(t_along / 7.0 + hk.y * 3.0));
+		vec2 rc = vec2(fract(t_across / 9.0), fract(t_along / 7.0 + hp.y * 3.0));
 		float plant = step(length((rc - 0.5) * vec2(1.0, 1.2)), 0.36);
-		plant = mix(plant, 0.6, aa);
+		plant = mix(0.6, mix(plant, 0.6, aa), row_k);
 		vec3 soil = crop_plough * 0.95;
 		fcol = mix(soil, crop_veg * (0.9 + 0.25 * d_fine) * tone, plant);
 	} else if (crop == 3) {   // łąka kośna / siano: szerokie pasy pokosów
-		float swath = mix(step(0.5, fract(t_across / 22.0 + hk.y)), 0.5, aa);
-		fcol = crop_hay * tone * (0.94 + 0.09 * swath) * (0.92 + 0.16 * d_fine);
+		float swath = mix(step(0.5, fract(t_across / 22.0 + hp.y)), 0.5, aa);
+		swath = mix(0.5, swath, row_k);
+		fcol = crop_hay * tone * (0.96 + 0.06 * swath) * (0.92 + 0.16 * d_fine);
 		fcol = mix(fcol, crop_hay * 0.8, step(0.82, detail(wp + vec2(3.0, 9.0), 4.0)) * near * 0.4);
+	} else if (crop == 5) {   // ściernisko po żniwach: blade złoto, ledwie widoczne rzędy, snopki ustawione w mendle
+		float rows = mix(step(0.6, fract(t_across / 4.0)), 0.4, aa);
+		rows = mix(0.5, rows, row_k);
+		vec3 stub = mix(crop_wheat, crop_hay, 0.35) * vec3(1.08, 1.03, 0.86);
+		fcol = stub * tone * (0.93 + 0.08 * rows) * (0.93 + 0.14 * d_fine);
+		fcol = mix(fcol, crop_plough * 1.15, smoothstep(0.62, 0.72, detail(wp + vec2(210.0, 35.0), 70.0)) * 0.22);   // prześwitująca ziemia
+		vec2 sc = vec2(t_across / 30.0, t_along / 24.0 + floor(t_across / 30.0) * 0.5);
+		vec2 sh2 = hcell(ivec2(floor(sc)) + pid, 9);
+		vec2 sp = (fract(sc) - 0.5) * vec2(30.0, 24.0);
+		float stook = step(length(sp), 2.6) * step(sh2.x, 0.7) * near;
+		float stook_sh = step(length(sp - vec2(1.6, 1.8)), 2.8) * step(sh2.x, 0.7) * near;
+		fcol = mix(fcol, fcol * 0.66, stook_sh * (1.0 - stook) * 0.7);
+		fcol = mix(fcol, crop_wheat * vec3(1.10, 1.02, 0.80) * (0.85 + 0.3 * step(sp.x + sp.y, 0.0)), stook);
+	} else if (crop == 6) {   // ugór: odłogowana ziemia zarastająca chwastami i trawą, bez rzędów
+		float weeds = smoothstep(0.42, 0.60, detail(wp + vec2(64.0, 310.0), 52.0) * 0.7 + d_mid * 0.3);
+		vec3 bare = mix(crop_plough * 1.12, grass_dry, 0.35);
+		fcol = mix(bare, mix(crop_pasture, grass_dry, 0.45), weeds) * tone * (0.90 + 0.18 * d_fine);
+		fcol *= 1.0 - 0.10 * step(0.70, detail(wp + vec2(19.0, 3.0), 7.0)) * near;
+	} else if (crop == 7) {   // zielone zboże: gęsty, równy łan, jeszcze niedojrzały - lekko faluje
+		float sway = sin(t_along * 0.11 + TIME * 2.6 + gst * 5.0) * gst * 1.2 * (1.0 - smoothstep(1.0, 2.0, pix));
+		float rows = mix(step(0.5, fract((t_across + sway) / 5.0)), 0.5, aa);
+		rows = mix(0.5, rows, row_k);
+		vec3 green = mix(crop_veg, crop_wheat, 0.30) * vec3(0.98, 1.04, 0.88);
+		fcol = green * tone * (0.90 + 0.13 * rows) * (0.94 + 0.12 * d_fine);
+		fcol = mix(fcol, green * vec3(1.20, 1.20, 1.05), gst * 0.30);
 	} else {                  // pastwisko: zielone, z ciemniejszymi kępami
 		fcol = crop_pasture * tone * (0.88 + 0.22 * d_mid) * (0.92 + 0.14 * d_fine);
 		fcol *= 1.0 - 0.12 * step(0.66, detail(wp + vec2(9.0, 51.0), 8.0));
 		fcol = mix(fcol, flower_c, flower * 0.5);
 	}
-	// miedza między zagonami: wąski pas trawy
-	float baulk = (1.0 - step(2.2, fs)) * step(strip_w, 9999.0) * cultiv * (1.0 - aa * 0.6);
-	fcol = mix(fcol, mix(grass_light, crop_pasture, 0.5) * 0.92, baulk * 0.85);
-	// skraj pola przy granicy: pas niekoszonej trawy
+	fcol *= ptint;
+	// pole nie jest plamą jednej farby: lepsza i gorsza ziemia, podmokłe zaniżenia, przerzedzony łan
+	float patchy = detail_s(wp + vec2(610.0, 140.0), 420.0);
+	fcol *= 0.93 + 0.14 * patchy;
+	fcol = mix(fcol, fcol * vec3(0.90, 0.95, 0.86), smoothstep(0.60, 0.72, detail_s(wp + vec2(45.0, 870.0), 260.0)) * 0.5);
+	// granice pól: miedza z trawy (z daleka zostaje cienką kreską - podział pól czyta się z każdej wysokości),
+	// przy niektórych zagonach polna dróżka z koleinami, przy innych pas krzewów
+	float bw = max(2.4, pix * 0.75);
+	float baulk = (1.0 - smoothstep(bw * 0.7, bw, pd)) * mix(0.6, 1.0, cultiv);
+	fcol = mix(fcol, mix(grass_light, crop_pasture, 0.5) * 0.86, baulk * 0.85);
+	float lane = (1.0 - smoothstep(max(4.5, pix * 0.9), max(6.0, pix * 1.2), fs)) * step(hk.y, 0.20) * cultiv * (whole ? 0.0 : 1.0);
+	vec3 lane_c = road_a * (0.92 + 0.16 * d_fine) * (1.0 - 0.14 * step(abs(fs - 3.0), 0.9) * near);
+	fcol = mix(fcol, lane_c, lane * (0.55 + 0.3 * d_mid));
+	float shrub = (1.0 - smoothstep(3.0 + 5.0 * d_fine, 4.5 + 5.0 * d_fine, fs)) * step(0.72, hk.y) * cultiv * (whole ? 0.0 : 1.0);
+	shrub *= step(0.38, detail(wp + vec2(130.0, 71.0), 90.0));            // z przerwami
+	fcol = mix(fcol, hedge_c * (0.80 + 0.45 * d_fine), shrub);
+	// skraj pola przy granicy bloku: pas niekoszonej trawy
 	fcol = mix(fcol, mix(col, grass_light, 0.3), (1.0 - smoothstep(5.0, 9.0, ed)) * 0.7);
-	// pola nie są plamami czystej farby: prześwituje przez nie ton ziemi i wilgotność okolicy,
-	// a duże płaty (zacienione niecki, wypalone słońcem garby) przechodzą przez miedze
-	fcol = mix(fcol, col, 0.24);
+	// prześwituje ton ziemi i wilgotność okolicy, a duże płaty (zacienione niecki, wypalone słońcem garby)
+	// przechodzą przez miedze
+	fcol = mix(fcol, col, 0.20);
 	fcol *= 0.90 + 0.20 * d_big;
 	col = mix(col, fcol, enclosed);
 
@@ -343,7 +430,7 @@ void fragment() {
 
 	// --- poszycie lasu: mech i ściółka; trawa przy skraju lasu w cieniu koron
 	float f = texture(forest_tex, uv).r + (d_mid - 0.5) * 0.05 + (d_fine - 0.5) * 0.03;
-	float fm = smoothstep(forest_t - 0.012, forest_t + 0.012, f);
+	float fm = smoothstep(forest_t - 0.004, forest_t + 0.05, f);   // ściółka narasta w głąb lasu: pojedyncze kępy drzew stoją na trawie
 	float edge_shade = smoothstep(forest_t - 0.07, forest_t - 0.005, f) * (1.0 - fm);
 	col *= 1.0 - 0.22 * edge_shade;
 	vec3 floor_c = mix(floor_a, floor_b, smoothstep(0.45, 0.7, d_fine));
@@ -373,6 +460,7 @@ void fragment() {
 	float rd_mid = detail(wp + vec2(66.0, 240.0), 120.0);
 	// bardzo nierówny brzeg: zmienna szerokość, jednostronne wybrzuszenia i wcięcia trawy, poszarpana krawędź
 	float roadv = rg + (d_fine - 0.5) * 0.14 + (rd_n - 0.5) * 0.16 + (rd_big - 0.5) * 0.42 + (rd_mid - 0.5) * 0.3;
+	roadv -= road_t - 0.36;
 	float road = smoothstep(0.36, 0.41, roadv);
 	// kępy trawy porastające środek drogi - leżą NA piasku: własna faktura źdźbeł, jasny brzeg od światła,
 	// ciemny od cienia i cień rzucony na piasek (nie "dziury" z trawą tła)
@@ -507,12 +595,25 @@ void fragment() {
 	col = mix(col, rock_c, rock);
 	col = mix(col, col * 0.6, (1.0 - smoothstep(0.0, 0.008, abs(mh - mount_t))) * 0.6);  // krawędź skał
 
+	// --- rzeźba terenu: stoki zwrócone ku światłu (z lewej-góry) jaśniejsze i cieplejsze, odwrócone - w chłodnym cieniu;
+	// dna dolin lekko przyciemnione. Dwie skale różnic: duże formy i pagórki. Skały mają własne cieniowanie.
+	vec2 he1 = vec2(72.0, 0.0);
+	vec2 he2 = vec2(200.0, 0.0);
+	float sl1 = (hgt(wp + he1.xy) - hgt(wp - he1.xy)) + (hgt(wp + he1.yx) - hgt(wp - he1.yx));
+	float sl2 = (hgt(wp + he2.xy) - hgt(wp - he2.xy)) + (hgt(wp + he2.yx) - hgt(wp - he2.yx));
+	float hsh = clamp((sl1 * 2.6 + sl2 * 1.0) * relief_k, -0.11 - 0.07 * relief_k, 0.09 + 0.06 * relief_k) * (1.0 - rock);
+	col *= 1.0 + hsh;
+	col = mix(col, col * vec3(1.05, 1.01, 0.90), clamp(hsh * 3.0, 0.0, 1.0) * 0.5);
+	col = mix(col, col * vec3(0.90, 0.96, 1.06), clamp(-hsh * 3.0, 0.0, 1.0) * 0.5);
+	col *= 1.0 - 0.06 * relief_k * (1.0 - smoothstep(0.20, 0.46, elev)) * (1.0 - rock);
+
 	// --- brzegi: bujniejsza trawa i trzciny nad wodą, wąski pas mokrego piasku/mułu tuż przy linii wody
 	float rv_f = ft.r + (d_mid - 0.5) * 0.05 + (d_fine - 0.5) * 0.03;
 	float bankb = max(smoothstep(0.2, 0.7, ft.b), smoothstep(lake_t - 0.07, lake_t - 0.03, lake)) * (1.0 - road);
 	col = mix(col, col * vec3(0.82, 1.0, 0.78), bankb * 0.45 * (1.0 - snow));
 	int ls = int(floor(texture(lake_style_tex, uv).r * 6.375 + 0.5));
 	float f_reed = float(ls == 1 || ls == 4);
+	f_reed = max(f_reed, water_dull * 0.75 * float(ls == 0) * smoothstep(0.42, 0.56, detail_s(wp + vec2(260.0, 31.0), 240.0)));   // łany trzcin odcinkami wzdłuż rzek
 	float f_bare = float(ls == 2 || ls == 3 || ls == 5);
 	// trzcinowiska: szeroki, gęsty pas wokół jezior zarośniętych i bagiennych; plaże i skały prawie gołe
 	bankb = max(bankb, f_reed * smoothstep(lake_t - 0.10, lake_t - 0.04, lake) * (1.0 - smoothstep(lake_t + 0.012, lake_t + 0.03, lake)) * (1.0 - road));
@@ -561,6 +662,28 @@ void fragment() {
 	float bottom = 1.0 - smoothstep(0.0, 0.4, depth);
 	vec3 bed = mix(shore_c * 0.9, shore_c * 0.72, smoothstep(0.4, 0.7, d_mid)) * (0.92 + 0.16 * d_fine);
 	water = mix(water, bed, bottom * bed_k);
+	if (water_dull > 0.0) {
+		// Woda widziana z góry pod niskim słońcem: toń prawie czarna, na niej szerokie płaty odbitego nieba,
+		// jasne smugi nurtu wyciągnięte wzdłuż biegu rzeki, a w płyciźnie prześwituje dno - ciemny muł i jasne łachy piasku.
+		float sky1 = detail_s(wp + vec2(TIME * 5.0, TIME * 2.0), 620.0);
+		float sky2 = detail_s(wp * vec2(1.0, 0.6) + vec2(-TIME * 3.0, 40.0), 260.0);
+		vec3 aw = mix(vec3(0.10, 0.15, 0.20), vec3(0.19, 0.27, 0.34), smoothstep(0.25, 0.75, sky1));
+		aw = mix(aw, vec3(0.44, 0.53, 0.61), smoothstep(0.50, 0.80, sky1 * 0.55 + sky2 * 0.45) * 0.5);
+		aw = mix(aw, vec3(0.07, 0.11, 0.15), smoothstep(0.55, 1.0, depth) * 0.3);          // głębia środkiem nurtu
+		// zmarszczki nurtu: drobne, miękkie błyski w skupiskach (wcześniejsze długie smugi zwijały się w "warstwice")
+		float streak = textureLod(detail_tex, wp / 30.0 + vec2(TIME * 0.035, TIME * 0.02), dlod(30.0)).r;
+		float streak_p = smoothstep(0.48, 0.66, detail_s(wp + vec2(31.0 - TIME * 4.0, 5.0), 300.0));
+		aw = mix(aw, vec3(0.50, 0.59, 0.66), smoothstep(0.62, 0.74, streak) * streak_p * river * 0.34 * smoothstep(0.15, 0.5, depth));
+		float shoal = smoothstep(0.36, 0.74, detail_s(wp + vec2(410.0, 77.0), 260.0));
+		vec3 sandbar = vec3(0.76, 0.68, 0.49) * (0.9 + 0.2 * d_fine);
+		vec3 bedc = mix(vec3(0.20, 0.22, 0.19), mix(sandbar, aw, 0.35), shoal);          // dno widziane przez wodę
+		aw = mix(aw, bedc, (1.0 - smoothstep(0.0, 0.55, depth)) * mix(0.45, 0.80, shoal));
+		// łachy na środku nurtu: tylko w rzekach, tam gdzie nie jest głęboko
+		float bar = shoal * smoothstep(0.60, 0.74, detail_s(wp + vec2(90.0, 300.0), 330.0)) * (1.0 - smoothstep(0.25, 0.60, depth)) * river * 0.8;
+		aw = mix(aw, sandbar, bar);
+		aw = mix(aw, sandbar * 0.55, bar * (1.0 - smoothstep(0.72, 0.80, detail_s(wp + vec2(90.0, 300.0), 330.0))) * 0.6);   // mokry brzeg łachy
+		water = mix(water, aw, water_dull);
+	}
 	vec2 flow = vec2(TIME * 0.010, TIME * 0.016);
 	float h1 = textureLod(detail_tex, wp / 110.0 + flow, dlod(110.0)).r;
 	float h2 = textureLod(detail_tex, wp / 38.0 - flow * 1.7, dlod(38.0)).r;
@@ -570,7 +693,7 @@ void fragment() {
 	water *= 1.0 + clamp(slope * 7.0, -0.08, 0.08);                                   // światło z lewej-góry na falach
 	water = mix(water, vec3(0.58, 0.70, 0.76), smoothstep(0.55, 0.9, detail(wp + vec2(TIME * 3.0), 900.0)) * 0.13);
 	float spark = smoothstep(0.80, 0.88, h1 * h2 * 1.65) * smoothstep(0.15, 0.5, depth);
-	water += vec3(0.32, 0.32, 0.28) * spark * mix(0.5, 1.0, near) * (1.0 - snow * 0.6);
+	water += vec3(0.32, 0.32, 0.28) * spark * mix(0.5, 1.0, near) * (1.0 - snow * 0.6) * (1.0 - 0.75 * water_dull);
 	// piana: przy linii brzegu i na kamieniach w brodzie
 	float foam_n = smoothstep(0.60, 0.80, textureLod(detail_tex, wp / 20.0 + vec2(TIME * 0.03, -TIME * 0.02), dlod(20.0)).r);
 	float rim = w * (1.0 - smoothstep(0.0, 0.07, depth));
@@ -640,16 +763,83 @@ void fragment() {
 
 	// --- cienie chmur sunące po polu bitwy + łagodne falowanie terenu (duże, miękkie plamy światła)
 	float cloud = smoothstep(0.50, 0.72, detail(wp + vec2(TIME * 11.0, TIME * 5.0), 5200.0));
-	col *= 1.0 - 0.15 * cloud;
+	col *= 1.0 - cloud_k * cloud;
 	col *= 0.95 + 0.10 * detail(wp + vec2(1900.0, 400.0), 2600.0);
 
 	// --- grading w stylu ilustracji: nasycone, głębokie kolory, ciepłe światło
 	col *= grade;
 	float lum = lum3(col);
 	col = mix(vec3(lum), col, sat);
-	col = (col - 0.5) * 1.06 + 0.49;
+	col = (col - 0.42) * contrast + 0.42 - 0.014;
 	// --- posteryzacja z ditheringiem na siatce pikseli (lekko pikselowy wygląd)
 	col = floor(col * color_levels + bayer4(cell)) / color_levels;
+
+	// --- stara mapa sztabowa (przy dużym oddaleniu): pożółkły papier, wzgórza kreskowane po spadku, lasy znaczone
+	// kółkami drzew, wody obwiedzione atramentem z liniami brzegowymi, drogi jako brunatne kreski, działki cienkim konturem.
+	// Nazwy miejsc i oddziały dorysowuje nakładka (overlay.gd).
+	if (paper > 0.001) {
+		vec2 pw = wp_raw;                                     // rysunek mapy w pełnej rozdzielczości ekranu (bez siatki pikseli terenu)
+		vec3 pc = vec3(0.925, 0.868, 0.725);
+		pc *= 0.93 + 0.11 * detail_s(pw + vec2(120.0, 990.0), 4200.0);
+		pc += (d_fine - 0.5) * 0.035;
+		pc = mix(pc, vec3(0.80, 0.67, 0.46), smoothstep(0.66, 0.76, detail_s(pw + vec2(2100.0, 300.0), 1700.0)) * 0.22);   // zacieki
+		float pm_ev = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+		pc *= mix(0.80, 1.0, smoothstep(0.0, 0.07, pm_ev));
+		vec3 ink = vec3(0.17, 0.13, 0.10);
+		float lw = max(1.3, ppx * 0.8);                       // połowa grubości kreski w jednostkach świata (ok. 1 piksel ekranu)
+		pc *= 1.0 + hsh * 0.20;
+		// pola: lekki ugier pod uprawami, cienki kontur bloków
+		pc = mix(pc, vec3(0.90, 0.80, 0.58), cultiv * enclosed * 0.16);
+		pc = mix(pc, ink, (1.0 - smoothstep(lw, lw * 1.8, ed)) * enclosed * 0.20 * (1.0 - fm));
+		// lasy: zielonkawy podkład i znaki drzew
+		pc = mix(pc, vec3(0.78, 0.80, 0.60), fm * 0.45);
+		float pm_fs = max(30.0, ppx * 4.5);
+		vec2 pm_fc = floor(pw / pm_fs);
+		vec2 pm_fj = hcell(ivec2(pm_fc), 21);
+		vec2 pm_tp = (pm_fc + 0.25 + 0.5 * pm_fj) * pm_fs;
+		float pm_tr = pm_fs * (0.17 + 0.10 * pm_fj.x);
+		float pm_td = length(pw - pm_tp);
+		float pm_tree = (1.0 - smoothstep(pm_tr, pm_tr + lw * 0.6, pm_td)) * fm;
+		pc = mix(pc, mix(ink, vec3(0.20, 0.28, 0.14), 0.5), pm_tree * 0.66);
+		pc = mix(pc, ink, (1.0 - smoothstep(lw * 0.5, lw, abs(pm_td - pm_tr))) * step(0.0, (pw.x - pm_tp.x) + (pw.y - pm_tp.y)) * fm * 0.5);
+		// wzgórza: pęczki kresek biegnących po spadku; im stromiej, tym dłuższe i ciemniejsze
+		float pm_cs = max(110.0, ppx * 13.0);
+		vec2 pm_hc = floor(pw / pm_cs);
+		vec2 pm_hj = hcell(ivec2(pm_hc), 22);
+		vec2 pm_cc = (pm_hc + 0.4 + 0.2 * pm_hj) * pm_cs;
+		vec2 pm_g = vec2(hgt(pm_cc + vec2(110.0, 0.0)) - hgt(pm_cc - vec2(110.0, 0.0)), hgt(pm_cc + vec2(0.0, 110.0)) - hgt(pm_cc - vec2(0.0, 110.0)));
+		float pm_m = length(pm_g);
+		vec2 pm_d = pm_g / max(pm_m, 0.0001);
+		vec2 pm_l = pw - pm_cc;
+		float pm_u = dot(pm_l, vec2(-pm_d.y, pm_d.x));
+		float pm_v = dot(pm_l, pm_d);
+		float pm_sp = pm_cs / 5.0;
+		float pm_steep = smoothstep(0.05, 0.16, pm_m);
+		float pm_stroke = (1.0 - smoothstep(lw * 0.55, lw * 0.9, abs(fract(pm_u / pm_sp + 0.5) - 0.5) * pm_sp))
+			* step(abs(pm_v), pm_cs * (0.12 + 0.28 * pm_steep)) * step(abs(pm_u), pm_cs * 0.40) * step(0.12, pm_steep);
+		pc = mix(pc, ink, pm_stroke * (0.30 + 0.45 * pm_steep) * (1.0 - fm * 0.75));
+		// skały: przyciemnienie i gęsty punktowany cień
+		pc = mix(pc, pc * 0.84, rock);
+		pc = mix(pc, ink, step(0.78, hcell(ivec2(floor(pw / (ppx * 2.0))), 23).x) * rock * 0.45);
+		// bagna: poziome kreseczki
+		vec2 pm_sc = vec2(ppx * 8.0 + 16.0, ppx * 3.0 + 6.0);
+		float pm_sw = step(fract(pw.y / pm_sc.y), 0.25) * step(0.5, hcell(ivec2(floor(pw / pm_sc)), 24).x);
+		pc = mix(pc, vec3(0.25, 0.33, 0.36), pm_sw * swm * 0.55);
+		// wody: bladoniebieski podkład, linie brzegowe, atramentowy kontur
+		float pm_hbr = clamp(0.03 * ppx, 0.05, 0.16);
+		float pm_re = 1.0 - smoothstep(pm_hbr * 0.6, pm_hbr, abs(rv_f - 0.47));
+		float pm_hbl = clamp(0.0016 * ppx, 0.003, 0.012);
+		float pm_le = 1.0 - smoothstep(pm_hbl * 0.6, pm_hbl, abs(lake - lake_t));
+		pc = mix(pc, vec3(0.80, 0.85, 0.80) * (0.96 + 0.06 * d_fine), w);
+		float pm_wl = step(fract((lake - lake_t) * 70.0), 0.22) * (1.0 - smoothstep(0.0, 0.06, lake - lake_t)) * lake_w;
+		pc = mix(pc, vec3(0.14, 0.18, 0.28), pm_wl * 0.35);
+		pc = mix(pc, vec3(0.12, 0.16, 0.24), max(pm_re, pm_le) * 0.85);
+		// drogi: brunatna kreska; szersze trakty z bliska jako podwójna linia
+		float pm_rl = smoothstep(0.30, 0.42, ft.g);
+		float pm_rc = smoothstep(0.72, 0.86, ft.g) * (1.0 - smoothstep(3.0, 6.0, ppx));
+		pc = mix(pc, vec3(0.30, 0.20, 0.13), pm_rl * (1.0 - pm_rc * 0.85) * 0.9);
+		col = mix(col, pc, paper);
+	}
 
 	COLOR = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

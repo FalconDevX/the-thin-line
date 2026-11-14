@@ -385,7 +385,8 @@ func _gen_city() -> void:
 			clip.append(p)
 			if p.length() > wall_r + 28.0:
 				break
-		streets.append([clip, 22.0, true])
+		if clip.size() >= 2:   # droga, która tylko mija miasto (rozwidlenie pod murami), nie jest ulicą
+			streets.append([clip, 22.0, true])
 	# rynek: krzywy czworobok
 	var a0 := randf() * PI
 	for k in 4:
@@ -510,10 +511,10 @@ const OCCUPIED_ALPHA := 0.2
 func _process(delta: float) -> void:
 	## Gdy w osadzie stoją albo walczą pułki, domy, mury i drzewa bledną (jak korony drzew nad żołnierzami),
 	## żeby było widać szyki i walkę na ulicach. Po wyjściu wojsk zabudowa płynnie wraca.
-	var want := OCCUPIED_ALPHA if occupied else 1.0
+	var want := (OCCUPIED_ALPHA if occupied else 1.0) * (1.0 - Terrain.paper)   # na mapie sztabowej zabudowę rysuje nakładka
 	if is_equal_approx(_fade, want):
 		return
-	_fade = move_toward(_fade, want, delta * 1.8)
+	_fade = move_toward(_fade, want, delta * (6.0 if Terrain.paper > 0.0 else 1.8))
 	self_modulate.a = _fade
 	if _spr != null:
 		_spr.self_modulate = Color(_fade, _fade, _fade, _fade)   # tekstura z premnożoną alfą: wygaszamy wszystkie kanały

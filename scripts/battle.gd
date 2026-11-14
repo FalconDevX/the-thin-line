@@ -374,6 +374,17 @@ func _ready() -> void:
 		first_launch = false
 	else:
 		randomize()
+		# ziarno mapy: z linii poleceń (-- --seed N), z konfiguracji generatora albo losowe - zawsze wypisane,
+		# żeby każdą mapę dało się odtworzyć
+		Terrain.cfg = MapGenConfig.load_config()
+		var ms := MapGenConfig.cli_seed()
+		if ms == 0:
+			ms = Terrain.cfg.map_seed
+		if ms == 0:
+			ms = randi()
+		seed(ms)
+		Terrain.map_seed = ms
+		print("map seed: %d" % ms)
 	_parse_server_args()
 	if OS.get_cmdline_user_args().has("--tuttest") and not tutorial_mode:   # test: start prosto w samouczku
 		tutorial_mode = true
@@ -537,13 +548,6 @@ func house_push(p: Vector2) -> Vector2:
 
 func _bake_sprites() -> void:
 	## Rysuje raz każdego żołnierza (typ x strona) do tekstury; potem pułki rysują się MultiMeshem.
-	var cell := 256   # rozdzielczość sprite'a (bok 34 j. świata → ~7.5 teksela na jednostkę; kamera zbliża do 6 px/j.)
-	var cols := 16
-	var names: Array[String] = []
-	var vp := SubViewport.new()
-	vp.transparent_bg = true
-	vp.disable_3d = true
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var todo: Array = []
 	for team in 2:
 		for key in roster(nation(team)):
@@ -552,11 +556,17 @@ func _bake_sprites() -> void:
 				if UNIT_TYPES[key]["kind"] == "inf":
 					for pose in [1, 2, 3, 4, 5, 6, 7, 8]:   # ładowanie, broń na ramię, krok marszowy, bieg do ataku
 						todo.append([team, key, pose])
-					for pose in [14, 15, 16, 17, 18, 19]:   # sztab pułku: dobosz (3 klatki), oficer (2), chorąży
+					for pose in [14, 15, 16, 17, 18, 19, 20, 21]:   # sztab pułku: dobosz (3 klatki), oficer (2), chorąży, nogi w marszu (2)
 						todo.append([team, key, pose])
 				elif UNIT_TYPES[key]["kind"] == "cav":
-					todo.append([team, key, 4])   # galop: nogi wyciągnięte / zebrane
-					todo.append([team, key, 5])
+					if not Regiment.sprite_tex.has("horse#0~0") and not has_meta("horses_queued"):
+						# konie: wspólne dla całej jazdy - maść x klatka chodu (stęp, kłus, galop, hamowanie, ruszanie)
+						set_meta("horses_queued", true)
+						for coat in Regiment.HORSE_COATS.size():
+							for frame in Regiment.HORSE_FRAMES:
+								todo.append([team, key, 0, coat, 1, frame])
+					for pose in [14, 15, 16, 17, 18, 19]:   # sztab szwadronu: dobosz z kotłami (3 klatki), oficer (2), chorąży z proporcem
+						todo.append([team, key, pose])
 				elif UNIT_TYPES[key]["kind"] == "art":
 					todo.append([team, key, 4])   # obsługa w marszu
 					todo.append([team, key, 5])
@@ -564,10 +574,23 @@ func _bake_sprites() -> void:
 						todo.append([team, key, pose])
 					if base_of(key) == "horse_art":
 						todo.append([team, key, 13])   # koń obsługi artylerii konnej
-	if todo.is_empty():
-		vp.free()
-		return
-	var count := todo.size()
+	# strony po kilkaset sprite'ów: jeden arkusz na wszystko przekraczałby rozsądny rozmiar tekstury (GPU staje)
+	const PAGE := 192
+	for start in range(0, todo.size(), PAGE):
+		await _bake_page(todo.slice(start, start + PAGE))
+	if not todo.is_empty() and OS.get_cmdline_user_args().has("--dump-sprites"):
+		get_tree().quit()
+
+
+func _bake_page(jobs: Array) -> void:
+	var cell := 256   # rozdzielczość sprite'a (bok 34 j. świata → ~7.5 teksela na jednostkę; kamera zbliża do 6 px/j.)
+	var cols := 16
+	var names: Array[String] = []
+	var vp := SubViewport.new()
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var count := jobs.size()
 	vp.size = Vector2i(cell * cols, cell * ceili(count / float(cols)))
 	vp.msaa_2d = Viewport.MSAA_4X
 	add_child(vp)
@@ -581,7 +604,7 @@ func _bake_sprites() -> void:
 		m.set_shader_parameter("unit_px", upx)
 		mats.append(m)
 	var idx := 0
-	for job in todo:
+	for job in jobs:
 		var team: int = job[0]
 		var key: String = job[1]
 		var nat := nation(team)
@@ -601,12 +624,22 @@ func _bake_sprites() -> void:
 			r.color = TEAM_COLORS[nat]
 			r._bake = true
 			r.bake_pose = int(job[2])
+			r.bake_coat = int(job[3]) if job.size() > 3 else -1
+			if job.size() > 4:
+				r.bake_part = 1
+				r.bake_gait = int(job[5])
+				r.base_key = "hussars"
+			elif r.kind == "cav" and r.bake_pose == 0:
+				r.bake_part = 2
 			r.bake_layer = lay
 			r.position = Vector2((idx % cols + 0.5) * cell, (idx / cols + 0.5) * cell)
 			r.scale = Vector2.ONE * (cell / (Regiment.ART_WORLD if big else Regiment.SPRITE_WORLD))
 			grp.add_child(r)
 			vp.add_child(grp)
-		names.append("%s/%d%s" % [key, nat, POSE_SUFFIX[int(job[2])]])
+		if job.size() > 4:
+			names.append("horse#%d~%d" % [int(job[5]), int(job[3])])
+		else:
+			names.append("%s/%d%s" % [key, nat, POSE_SUFFIX[int(job[2])]])
 		idx += 1
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
@@ -637,13 +670,11 @@ func _bake_sprites() -> void:
 		if dump >= 0 and dump + 1 < dargs.size():
 			var d2 := c.duplicate() as Image
 			d2.flip_y()
-			d2.save_png(dargs[dump + 1].path_join(String(names[k]).replace("/", "_").replace("#", "-") + ".png"))
+			d2.save_png(dargs[dump + 1].path_join(String(names[k]).replace("/", "_").replace("#", "-").replace("~", "-m") + ".png"))
 		c.generate_mipmaps()
 		Regiment.sprite_tex[names[k]] = ImageTexture.create_from_image(c)
 	vp.queue_free()
 	vp2.queue_free()
-	if dump >= 0:
-		get_tree().quit()
 
 
 const SHADE_SHADER := """shader_type canvas_item;
@@ -876,7 +907,7 @@ const SPRITE_PX := 128   # rozdzielczość pikselowego sprite'a żołnierza (bok
 
 const POSE_SUFFIX := {0: "", 1: "#r1", 2: "#r2", 3: "#sh", 4: "#w1", 5: "#w2", 6: "#r3", 7: "#c1", 8: "#c2",
 	10: "#gun", 11: "#team0", 12: "#team1", 13: "#horse",
-	14: "#dr1", 15: "#dr2", 16: "#dr0", 17: "#of1", 18: "#of2", 19: "#col"}
+	14: "#dr1", 15: "#dr2", 16: "#dr0", 17: "#of1", 18: "#of2", 19: "#col", 20: "#lg1", 21: "#lg2"}
 
 
 static func _pixelize_sprite(src: Image, size := SPRITE_PX) -> Image:
@@ -1924,11 +1955,19 @@ func _autotest_shots(dt: float) -> void:
 		# test wyglądu: cała mapa z góry (drogi, jeziora, lasy)
 		for r in regiments:
 			r.visible = false
-		if sim_time >= 1.0 and sim_time - dt < 1.0:
+		if sim_time >= 1.0 and sim_time < 2.6:
 			cam.position = map_size * 0.5
 			cam.set_zoom_instant(minf(1600.0 / map_size.x, 644.0 / map_size.y) * 0.98)
-		if sim_time >= 2.0 and sim_time - dt < 2.0:
+		if sim_time >= 3.0 and sim_time - dt < 3.0:
 			get_viewport().get_texture().get_image().save_png("user://map_full.png")
+		# zbliżenia: trzy stałe miejsca mapy (pola, skraj, środek) - do porównań między ziarnami
+		for k in 3:
+			var t0 := 3.5 + k * 1.5
+			if sim_time >= t0 and sim_time < t0 + 1.0:
+				cam.position = map_size * [Vector2(0.36, 0.38), Vector2(0.62, 0.60), Vector2(0.5, 0.5)][k]
+				cam.set_zoom_instant([0.55, 0.55, 1.4][k])
+			if sim_time >= t0 + 1.1 and sim_time - dt < t0 + 1.1:
+				get_viewport().get_texture().get_image().save_png("user://map_zoom_%d.png" % k)
 		return
 	if OS.get_cmdline_user_args().has("--lakeshot"):
 		# test wyglądu: po jednym ujęciu każdego stylu jeziora obecnego na mapie (+ zbliżenie wyspy z pomostem)
@@ -2002,6 +2041,20 @@ func _autotest_shots(dt: float) -> void:
 						best = sc
 						bp = Vector2(x, y)
 			set_meta("wheat", get_viewport().get_canvas_transform().affine_inverse() * (bp / Vector2(160, 90) * vs))
+		if has_meta("wheat") and OS.get_cmdline_user_args().has("--zoomout"):
+			# płynne oddalanie kółkiem (krokami jak z myszy), zapis każdej klatki
+			var zn: int = get_meta("zn", 0)
+			if sim_time < 2.2:
+				cam.position = get_meta("wheat")
+				cam.set_zoom_instant(1.6)
+				cam.zoom_anchor = get_viewport().get_visible_rect().size * Vector2(0.7, 0.35)
+			elif zn < 70:
+				if zn % 8 == 0:
+					cam.target_zoom = maxf(cam.target_zoom / 1.2, cam.min_zoom)
+				get_viewport().get_texture().get_image().save_png("user://zo_%02d.png" % zn)
+				print("zo %d zoom %.4f pos %s" % [zn, cam.zoom.x, cam.position])
+				set_meta("zn", zn + 1)
+			return
 		if has_meta("wheat"):
 			var fi := int((sim_time - 2.2) / 0.1)
 			if sim_time >= 1.7 and fi < 40:
@@ -2009,7 +2062,7 @@ func _autotest_shots(dt: float) -> void:
 				cam.set_zoom_instant(5.0)
 			elif fi >= 40:
 				cam.position = get_meta("wheat")
-				cam.set_zoom_instant(2.2)
+				cam.set_zoom_instant(0.3 if OS.get_cmdline_user_args().has("--windfar") else 2.2)   # --windfar: łan z oddalenia
 			if sim_time >= 2.2 and fi < 84 and fi != int((sim_time - dt - 2.2) / 0.1) and fi != 40 and fi != 41:
 				get_viewport().get_texture().get_image().save_png("user://wind_%02d.png" % fi)
 		return
@@ -2051,6 +2104,72 @@ func _autotest_shots(dt: float) -> void:
 			cam.set_zoom_instant(3.2)
 		if sim_time >= 8.6 and tf < 44 and tf != int((sim_time - dt - 8.6) / 0.1):
 			get_viewport().get_texture().get_image().save_png("user://tree_%02d.png" % tf)
+		return
+	if OS.get_cmdline_user_args().has("--staffshot"):
+		# test: sztab pułku (dobosz, oficer, chorąży) jako zwykli żołnierze - w miejscu, w marszu i po zwrocie w tył
+		for r in regiments:
+			if r.team == 0 and r.kind == ("cav" if OS.get_cmdline_user_args().has("--staffcav") else "inf"):
+				var ci := r.s_role.find(Regiment.ROLE_COLOUR)
+				cam.position = r.s_pos[ci] if ci >= 0 else r.centroid()
+				cam.set_zoom_instant(6.0 if OS.get_cmdline_user_args().has("--staffclose") else 4.2)
+				if sim_time >= 3.0 and sim_time - dt < 3.0:
+					r.order_move(r.center + r.forward() * 120.0, r.facing)
+				if sim_time >= 16.0 and sim_time - dt < 16.0:
+					r.order_move(r.center, r.facing + PI)
+				var k := 0
+				for ts in [2.0, 7.0, 15.0, 19.0, 30.0]:
+					if sim_time >= ts and sim_time - dt < ts:
+						get_viewport().get_texture().get_image().save_png("user://staff_%d.png" % k)
+						print("staff shot ", k, " roles=", r.s_role.find(1), ",", r.s_role.find(2), ",", r.s_role.find(3), " n=", r.s_pos.size(), " files=", r.files_for(r.s_pos.size()), " state=", r.state)
+					k += 1
+				break
+		return
+	if OS.get_cmdline_user_args().has("--cavtest"):
+		# test zachowania: jazda wjeżdża do lasu i staje - po chwili konie mają stać spokojnie (bez wolt w miejscu)
+		time_scale = 4.0
+		for r in regiments:
+			if r.team == 0 and r.kind == "cav":
+				if sim_time >= 1.0 and sim_time - dt < 1.0:
+					var fp := r.center
+					var best := INF
+					for k in 6000:
+						var q := Vector2(fposmod(k * 977.0, map_size.x), fposmod(k * 613.0, map_size.y))
+						if terrain.cell_at(q) == Terrain.FOREST and terrain.cell_at(q + Vector2(60, 0)) == Terrain.FOREST and q.distance_to(r.center) < best:
+							best = q.distance_to(r.center)
+							fp = q
+					r.order_move(fp, r.facing + 1.2)
+					r.selected = true
+					selected.append(r)
+				if sim_time >= 7.0 and sim_time - dt < 7.0:
+					get_viewport().get_texture().get_image().save_png("user://cav_move.png")
+				cam.position = r.centroid()
+				cam.set_zoom_instant(3.0)
+				if int(sim_time / 4.0) != int((sim_time - dt) / 4.0):
+					var mv := 0
+					for i in r.s_pos.size():
+						if r.s_vel[i].length() > 0.5:
+							mv += 1
+					var st2 := 0
+					var far := 0
+					var mis := 0
+					for i in r._cav_fuss.size():
+						if r._cav_fuss[i] >= 3.0:
+							st2 += 1
+						if i < r._cav_slots.size() and r.s_pos[i].distance_to(r._cav_slots[i]) > r.spacing * 2.5:
+							far += 1
+						if absf(angle_difference(r.s_aim[i], r.facing)) > 1.2:
+							mis += 1
+					print("cav t=%.0f state=%d moving=%d/%d coh=%.2f key=%s settled=%d far=%d mis=%d regvel=%s" % [sim_time, r.state, mv, r.s_pos.size(), r._cohesion, str(not r._cav_key.is_empty()), st2, far, mis, str(r.reg_vel)])
+					if r.state == Regiment.State.IDLE and not has_meta("cav_idle"):
+						set_meta("cav_idle", sim_time)
+				if has_meta("cav_idle"):
+					for tt in [3.0, 14.0]:
+						var ts: float = float(get_meta("cav_idle")) + tt
+						if sim_time >= ts and sim_time - dt < ts:
+							get_viewport().get_texture().get_image().save_png("user://cav_%d.png" % int(tt))
+							if tt > 10.0:
+								get_tree().quit()
+				break
 		return
 	if OS.get_cmdline_user_args().has("--unitshot"):
 		# test wyglądu: zbliżenia na piechotę, jazdę i artylerię gracza (sprite'y żołnierzy)
@@ -2775,6 +2894,21 @@ func toggle_square() -> void:
 		r.order_square(not all_sq)
 
 
+func toggle_pace() -> void:
+	## X: tempo marszu zaznaczonych pułków - zwykłe (dwie strzałki) albo wolne (jedna strzałka).
+	var own: Array[Regiment] = []
+	var all_slow := true
+	for r in selected:
+		if r.team == 0:
+			own.append(r)
+			all_slow = all_slow and r.slow_pace
+	if own.is_empty():
+		return
+	for r in own:
+		r.order_pace(not all_slow)
+	message("Quick march" if all_slow else "Slow march: slower, steadier, the men recover as they go")
+
+
 func toggle_fire_at_will() -> void:
 	## T: zaznaczona piechota przełącza tryb walki: Auto → Fire at will (tylko ogień) → Melee only (tylko bagnety).
 	var inf: Array[Regiment] = []
@@ -3289,6 +3423,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				toggle_wedge()
 			KEY_T:
 				toggle_fire_at_will()
+			KEY_X:
+				toggle_pace()
 			KEY_B:
 				cycle_ammo()
 			KEY_ESCAPE:
@@ -3617,7 +3753,7 @@ func _box_select(rect: Rect2, additive: bool) -> void:
 	if additive:
 		sel.assign(selected)
 	for r in regiments:
-		if r.team == 0 and rect.has_point(world_to_screen(r.center)) and not sel.has(r):
+		if r.team == 0 and rect.has_point(overlay.card_screen_pos(r)) and not sel.has(r):   # tam, gdzie stoją ludzie (i karta), nie cel marszu
 			sel.append(r)
 	_set_selection(sel)
 

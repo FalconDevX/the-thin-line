@@ -93,7 +93,30 @@ static func apply_map_type(type_name: String) -> void:
 # Wywołaj apply_theme() przed generate(); bez wywołania obowiązuje DEFAULT_THEME (klasyczny wygląd).
 const DEFAULT_THEME := "Waterloo (Summer)"
 const THEMES := {
-	"Waterloo (Summer)": {"desc": "Belgium, June 1815: lush green fields, golden wheat and hedgerows.",
+	# Wygląd "z lotu ptaka": przygaszona, oliwkowo-brunatna paleta, ciemne zwarte lasy z długim cieniem,
+	# duże płowe i brunatne pola prawie bez wzoru rzędów, wąskie polne drogi, mocne boczne światło.
+	# Klucze od "pix_min" w dół sterują renderem (gładki obraz zamiast siatki pikseli, kontrast, cienie chmur).
+	"Waterloo (Summer)": {"desc": "Belgium, June 1815: dark woods, pale stubble and brown fallow under a low evening sun.",
+		"grass": [Color(0.22, 0.29, 0.14), Color(0.34, 0.40, 0.19)], "dry": Color(0.46, 0.43, 0.24),
+		"wet": Color(0.19, 0.27, 0.13), "heath": Color(0.37, 0.32, 0.19), "flowers": 0.2,
+		"flower": [Color(0.78, 0.72, 0.42), Color(0.74, 0.72, 0.70)],
+		"crops": [Color(0.74, 0.61, 0.42), Color(0.33, 0.24, 0.15), Color(0.23, 0.30, 0.14), Color(0.56, 0.47, 0.30), Color(0.26, 0.33, 0.15)],
+		"crop_w": [0.36, 0.26, 0.06, 0.12], "hedge": Color(0.15, 0.22, 0.10),
+		"floor": [Color(0.08, 0.12, 0.06), Color(0.13, 0.13, 0.08)],
+		"water": [Color(0.24, 0.33, 0.29), Color(0.12, 0.21, 0.21), Color(0.06, 0.12, 0.14)],
+		"road": [Color(0.37, 0.29, 0.20), Color(0.43, 0.34, 0.24)], "sand": Color(0.64, 0.58, 0.42),
+		"snow": 0.0, "desert": 0.0, "mud": 0.0, "grade": Color(1.05, 1.0, 0.88), "sat": 0.74,
+		"trees": {"broad": 0.90, "conifer": 0.03, "bush": 0.07, "palm": 0.0},
+		"tree_cols": [Color(0.21, 0.31, 0.13), Color(0.15, 0.24, 0.10), Color(0.27, 0.34, 0.14), Color(0.18, 0.28, 0.12)],
+		"conifer_col": Color(0.13, 0.22, 0.13), "bush_col": Color(0.19, 0.27, 0.12), "palm_col": Color(0.36, 0.50, 0.20),
+		"tree_snow": 0.0, "forest_add": -0.18, "swamp_add": 0.0, "river_farm": 0.3,
+		"house": "timber", "church": "spire",
+		"roofs": [Color(0.38, 0.25, 0.17), Color(0.31, 0.21, 0.15), Color(0.28, 0.26, 0.25), Color(0.24, 0.23, 0.24), Color(0.42, 0.33, 0.23), Color(0.44, 0.28, 0.18)],
+		"thatch": [Color(0.50, 0.41, 0.26), Color(0.44, 0.37, 0.25), Color(0.38, 0.34, 0.27), Color(0.34, 0.31, 0.26)],
+		"wall": Color(0.66, 0.61, 0.50), "yard": Color(0.24, 0.31, 0.15), "dirt": Color(0.42, 0.34, 0.24),
+		"pix_min": 0.25, "levels": 255.0, "contrast": 1.13, "cloud": 0.15, "relief": 1.35, "road_t": 0.53, "rows": 0.3,
+		"field_whole": 0.42, "field_scale": 1.45, "tree_scale": 1.6, "tree_mute": 0.7, "shadow_len": 1.9, "shadow_a": 0.62, "veg": 1.7, "copse_add": -34.0, "water_dull": 1.0},
+	"Waterloo (Classic)": {"desc": "The original bright look: lush green fields, golden wheat and hedgerows.",
 		"grass": [Color(0.25, 0.38, 0.16), Color(0.37, 0.48, 0.21)], "dry": Color(0.53, 0.56, 0.29),
 		"wet": Color(0.20, 0.36, 0.15), "heath": Color(0.38, 0.38, 0.21), "flowers": 1.0,
 		"flower": [Color(0.95, 0.88, 0.45), Color(0.88, 0.86, 0.95)],
@@ -202,7 +225,7 @@ const THEMES := {
 		"thatch": [Color(0.60, 0.51, 0.33), Color(0.53, 0.46, 0.33), Color(0.46, 0.43, 0.36)],
 		"wall": Color(0.84, 0.80, 0.70), "yard": Color(0.34, 0.48, 0.21), "dirt": Color(0.46, 0.37, 0.26)},
 }
-const THEME_ORDER := ["Waterloo (Summer)", "Austerlitz (Autumn)", "Russia (Winter)", "Egypt (Nile)",
+const THEME_ORDER := ["Waterloo (Summer)", "Waterloo (Classic)", "Austerlitz (Autumn)", "Russia (Winter)", "Egypt (Nile)",
 	"Peninsula (Spain)", "Poland & Prussia (Spring)", "Random"]
 
 static var theme_name: String = DEFAULT_THEME
@@ -247,6 +270,11 @@ static func theme_minimap_colors() -> Dictionary:
 		"mountain": Color(0.55, 0.52, 0.47).lerp(Color(0.9, 0.92, 0.95), snow * 0.5)}
 
 
+static func tf(key: String, fallback: float) -> float:
+	## Liczbowy parametr renderu z bieżącego motywu; motywy, które go nie podają, zachowują dotychczasowy wygląd.
+	return float(theme.get(key, fallback))
+
+
 static func tv(key: String) -> Variant:
 	## Wartość z bieżącego motywu (z zapasem z motywu domyślnego).
 	return theme[key] if theme.has(key) else THEMES[DEFAULT_THEME][key]
@@ -285,6 +313,15 @@ var ravines: Array = []     # [PackedVector2Array, szerokość]
 
 var rivers: Array = []      # [PackedVector2Array punktów, szerokość]
 var roads: Array = []       # PackedVector2Array
+var road_class: Array = []  # klasa każdej drogi z `roads`: MapRoads.MAJOR / MINOR / TRACK
+var track_ends: Array = []  # końce dróg polnych (miejsca na samotne zagrody)
+var streams: Array = []     # strumienie: [punkty, szerokość, czy ma ujście] - płytkie, do przejścia w bród (MapWater)
+var stream_cells := {}      # siatka zajętości strumieni (Vector2i co 60 jednostek)
+var marsh_spots: Array = [] # [środek, promień] mokradeł w nieckach, gdzie kończą się strumienie
+var debug_view: MapDebugView
+var land: MapLandform       # rzeźba terenu i regiony (wysokość, stromość, kraina leśna / rolnicza)
+static var cfg: MapGenConfig          # parametry generatora (data/map_generation.tres)
+static var map_seed := 0              # ziarno bieżącej mapy (do powtórzenia: -- --seed N)
 var bridges: Array = []     # [pos, kąt]
 var fords: Array = []       # [pos, indeks rzeki, czy_most] - miejsca, gdzie rzekę da się przekroczyć
 var ford_d := PackedByteArray()   # mapa FEAT: 1 = płycizna (bród) w obrębie rzeki
@@ -296,7 +333,7 @@ var swamp_t := 0.80
 
 # --- pola uprawne: mapa "rolniczości" (bliskość osad, dróg, rzek) i komórki pól liczone tak samo na CPU i GPU
 const FARM_CELL := 64.0      # rozdzielczość mapy upraw
-const FIELD_CELL := 470.0    # rozmiar komórki działek (Voronoi), w środku dzielonej na zagony
+const FIELD_CELL := 600.0    # rozmiar bloku działek (Voronoi), w środku dzielonego na zagony i pola
 var farm_w := 0
 var farm_h := 0
 var farm_d := PackedByteArray()   # RGBA8: R = uprawy 0..1, G = kierunek zagonów (kąt/2π), B = rdzeń osady
@@ -430,14 +467,17 @@ func _draw_lake_deco(node: Node2D) -> void:
 
 func generate(size: Vector2) -> void:
 	map_size = size
+	var gen_t0 := Time.get_ticks_msec()
 	w = int(size.x / CELL)
 	h = int(size.y / CELL)
 	fw = int(size.x / FEAT)
 	fh = int(size.y / FEAT)
 	_cli_theme()
 	current = self
-	forest_t = clampf(FOREST_T + float(tv("forest_add")), 0.3, 0.95)
-	swamp_t = clampf(SWAMP_T + float(tv("swamp_add")), 0.3, 0.98)
+	if cfg == null:
+		cfg = MapGenConfig.load_config()
+	forest_t = clampf(FOREST_T + float(tv("forest_add")) - (cfg.forest_density - 1.0) * 0.12, 0.3, 0.95)
+	swamp_t = clampf(SWAMP_T + float(tv("swamp_add")) - (cfg.wetland_coverage - 1.0) * 0.08, 0.3, 0.98)
 
 	var ground_img := _noise(0.008, 4).get_image(w, h, false, false, true)
 	# lasy: szum z zawirowaniem dziedziny → organiczne, postrzępione kształty zamiast okrągłych plam
@@ -466,6 +506,16 @@ func generate(size: Vector2) -> void:
 			swamp_d[i] = mini(swamp_d[i], 120)
 
 	_make_rivers()
+	# rzeźba terenu: jeziora w nieckach, góry na wypiętrzeniach, rzeki żłobią doliny
+	land = MapLandform.new()
+	land.build(size, cfg, self)
+	for r in rivers:
+		land.carve_valley(r[0], 620.0)
+	land.finish(cfg)
+	# sieć wodna z rzeźby: strumienie spływające do rzek i jezior, mokradła na nizinach
+	MapWater.trace_streams(self, land, cfg)
+	MapWater.shape_wetlands(self, land, cfg)
+	_bias_forests()
 	_clear_mountains_along_rivers()
 	_open_centre()
 	_place_sites()
@@ -517,6 +567,18 @@ func generate(size: Vector2) -> void:
 	mat.set_shader_parameter("field_seed", field_seed)
 	mat.set_shader_parameter("field_cell", FIELD_CELL)
 	mat.set_shader_parameter("warp_ph", warp_ph)
+	mat.set_shader_parameter("height_tex", land.texture())
+	mat.set_shader_parameter("height_scale", Vector2(1.0 / (land.hw * MapLandform.HCELL), 1.0 / (land.hh * MapLandform.HCELL)))
+	mat.set_shader_parameter("height_texel", Vector2(1.0 / land.hw, 1.0 / land.hh))
+	mat.set_shader_parameter("relief_k", cfg.relief_shading * tf("relief", 1.0))
+	mat.set_shader_parameter("color_levels", tf("levels", 72.0))
+	mat.set_shader_parameter("contrast", tf("contrast", 1.06))
+	mat.set_shader_parameter("cloud_k", tf("cloud", 0.15))
+	mat.set_shader_parameter("road_t", tf("road_t", 0.36))
+	mat.set_shader_parameter("row_k", tf("rows", 1.0))
+	mat.set_shader_parameter("field_whole", tf("field_whole", 0.16))
+	mat.set_shader_parameter("field_scale", tf("field_scale", 1.0) * cfg.field_size)
+	mat.set_shader_parameter("water_dull", tf("water_dull", 0.0))
 	_apply_palette(mat)
 	_mat = mat
 	var ground := ColorRect.new()
@@ -534,12 +596,29 @@ func generate(size: Vector2) -> void:
 	lake_deco.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	lake_deco.draw.connect(_draw_lake_deco.bind(lake_deco))
 	add_child(lake_deco)
+	_fade_nodes.append(bridge_layer)
+	_fade_nodes.append(lake_deco)
+	paper_enabled = not OS.get_cmdline_user_args().has("--nopaper") and not OS.get_cmdline_user_args().has("--cinematic")
 	_build_trees()
+	debug_view = MapDebugView.new()
+	debug_view.terrain = self
+	add_child(debug_view)
+	print("map generated in %d ms (roads: %d major, %d minor, %d tracks; %d bridges; %d trees)" % [Time.get_ticks_msec() - gen_t0,
+		road_class.count(MapRoads.MAJOR), road_class.count(MapRoads.MINOR), road_class.count(MapRoads.TRACK), bridges.size(), _tree_pos.size()]
+		+ "; %d streams, %d hollow marshes" % [streams.size(), marsh_spots.size()])
 
 
 # ------------------------------------------------------------------ styl pikselowy
 
 const PIXEL_SCREEN := 1.05   # docelowy rozmiar "piksela" terenu na ekranie
+# Stara mapa sztabowa: przy dużym oddaleniu kamery teren przechodzi w rysunek na papierze (shader), drzewa, mosty
+# i zabudowa znikają, a nakładka rysuje nazwy miejsc i oddziały. Po przybliżeniu wszystko wraca.
+const PAPER_ZOOM_FULL := 0.19    # poniżej tego zoomu: sama mapa
+const PAPER_ZOOM_NONE := 0.27    # powyżej: zwykły widok
+static var paper := 0.0          # 0 = teren, 1 = mapa
+static var paper_enabled := true
+var _fade_nodes: Array = []      # warstwy chowane, gdy widać mapę (korony, rośliny, mosty, ozdoby jezior)
+var _paper_set := -1.0
 var _mat: ShaderMaterial
 var _pix := -1.0
 
@@ -552,7 +631,16 @@ func _process(_dt: float) -> void:
 		return
 	var cam := get_viewport().get_camera_2d()
 	var z := cam.zoom.x if cam else 1.0
-	var p := maxf(1.0, pow(2.0, roundf(log(PIXEL_SCREEN / z) / log(2.0))))
+	var pv := (1.0 - smoothstep(PAPER_ZOOM_FULL, PAPER_ZOOM_NONE, z)) if paper_enabled else 0.0
+	paper = pv
+	if pv != _paper_set:
+		_paper_set = pv
+		_mat.set_shader_parameter("paper", pv)
+		for n in _fade_nodes:
+			if is_instance_valid(n):
+				(n as CanvasItem).visible = pv < 0.985
+				(n as CanvasItem).modulate.a = 1.0 - pv
+	var p := maxf(tf("pix_min", 1.0), pow(2.0, roundf(log(PIXEL_SCREEN / z) / log(2.0))))
 	if p != _pix:
 		_pix = p
 		_mat.set_shader_parameter("pix", p)
@@ -664,6 +752,19 @@ func _build_farmland() -> void:
 					if v > best[i] * 1.3:
 						best[i] = v
 						ang[i] = along
+	# kraina rolnicza: płaskie, suche ziemie są pod uprawą także z dala od wsi; zagony idą po warstwicy
+	var agri_k := 0.92 * cfg.agricultural_density * float(theme.get("site_farm", 1.0)) * (1.0 - float(tv("desert")))
+	if agri_k > 0.0:
+		for y in farm_h:
+			for x in farm_w:
+				var i := y * farm_w + x
+				var q := Vector2((x + 0.5) * FARM_CELL, (y + 0.5) * FARM_CELL)
+				var v := land.agri_at(q) * agri_k
+				if v > f[i]:
+					f[i] = v
+				if v > best[i] * 1.6:
+					best[i] = v
+					ang[i] = land.furrow_angle(q)
 	farm_d = PackedByteArray()
 	farm_d.resize(n * 4)
 	for y in farm_h:
@@ -685,10 +786,84 @@ func farm_at(p: Vector2) -> float:
 	return farm_d[(y * farm_w + x) * 4] / 255.0
 
 
+func _bias_forests() -> void:
+	## Lasy trzymają się krain leśnych, stoków i wzgórz; dna dolin i równiny zostają otwarte.
+	## Przesuwa wartości szumu lasu (pole ciągłe), nie wycina sztywnych granic.
+	var step := int(MapLandform.HCELL / CELL)
+	for hy in land.hh - 1:
+		for hx in land.hw - 1:
+			var p := Vector2((hx + 0.5) * MapLandform.HCELL, (hy + 0.5) * MapLandform.HCELL)
+			var hgt := land.height_at(p)
+			var add := land.wood_bias(p) * 15.0 + land.slope_at(p) * 13.0 + (hgt - 0.5) * 16.0
+			var d := int(add)
+			if d == 0:
+				continue
+			for dy in step:
+				var y := hy * step + dy
+				if y >= h:
+					break
+				for dx in step:
+					var x := hx * step + dx
+					if x >= w:
+						break
+					var i := y * w + x
+					forest_d[i] = clampi(forest_d[i] + d, 0, 255)
+
+
+# ------------------------------------------------------------------ dane terenu dla rozgrywki
+
+func height_at(p: Vector2) -> float:
+	## Wysokość terenu 0..1 (0.5 = przeciętna równina).
+	return land.height_at(p) if land != null else 0.5
+
+
+func slope_at(p: Vector2) -> float:
+	## Stromość stoku 0..1.
+	return land.slope_at(p) if land != null else 0.0
+
+
+func water_info(p: Vector2) -> Dictionary:
+	## Dane taktyczne o wodzie w punkcie: rodzaj ("none", "stream", "river", "lake"), głębokość ("dry", "shallow",
+	## "deep"), czy da się przejść, szerokość najbliższej rzeki i odległość do najbliższej przeprawy.
+	var cell := cell_at(p)
+	var kind := "none"
+	var depth := "dry"
+	if cell == WATER or cell == FORD:
+		depth = "shallow" if cell == FORD else "deep"
+		kind = "lake" if _lake_at(p) else ("stream" if MapWater.near_stream(self, p, 1) and river_distance(p) > 60.0 else "river")
+	var width := 0.0
+	var best := INF
+	for r in rivers:
+		var pts: PackedVector2Array = r[0]
+		for i in pts.size():
+			var d := p.distance_squared_to(pts[i])
+			if d < best:
+				best = d
+				width = float(r[1]) * (r[2] as PackedFloat32Array)[i]
+	var crossing := INF
+	for f in fords:
+		crossing = minf(crossing, p.distance_to(f[0]))
+	return {"kind": kind, "depth": depth, "crossable": depth != "deep", "river_width": width,
+		"nearest_crossing": crossing, "bridges": bridges.size(), "fords": fords.size()}
+
+
+func terrain_info(p: Vector2) -> Dictionary:
+	## Komplet danych o punkcie mapy dla systemów gry: rodzaj komórki (jak cell_at), wysokość, stromość,
+	## wzgórze, uprawy, zabudowa. Nie zmienia reguł walki - tylko udostępnia dane.
+	var cell := cell_at(p)
+	var hgt := height_at(p)
+	return {"cell": cell, "name": cell_name(cell), "height": hgt, "slope": slope_at(p),
+		"hill": hgt > 0.62, "forest": cell == FOREST, "water": cell == WATER or cell == FORD,
+		"road": cell == ROAD, "wetland": cell == SWAMP, "field": cell == GRASS and farm_at(p) > 0.35,
+		"settlement": _near_site(p, 0.0)}
+
+
 func _shape_forests(copse: PackedByteArray) -> void:
 	## Lasy ustępują polom wokół osad; w otwartym terenie małe zagajniki, w głębi lasów polany.
 	var thr := forest_t * 255.0
 	var copse_t := int(layout.get("copse", 200))
+	if copse_t < 255:
+		copse_t += int(tf("copse_add", 0.0))      # motyw może dosadzić zagajniki między polami
 	for y in h:
 		var fy := clampi(int((y + 0.5) * CELL / FARM_CELL), 0, farm_h - 1)
 		for x in w:
@@ -922,19 +1097,37 @@ func _open_centre() -> void:
 
 
 func _make_rivers() -> void:
+	## Rzeka płynie w poprzek pola (dzieli armie): łagodny, szeroki łuk + zakola, których krętość zmienia się
+	## wzdłuż biegu (odcinki proste i meandry). Szerokość też się zmienia - rozlewiska i przewężenia.
+	## Element rzeki: [punkty, szerokość nominalna, mnożnik szerokości w każdym punkcie].
 	var n := FastNoiseLite.new()
 	n.seed = randi()
 	n.frequency = 0.0007
 	n.fractal_octaves = 3
+	var bend := FastNoiseLite.new()
+	bend.seed = randi()
+	bend.frequency = 0.0019
+	var calm := FastNoiseLite.new()
+	calm.seed = randi()
+	calm.frequency = 0.0006
+	var wn := FastNoiseLite.new()
+	wn.seed = randi()
+	wn.frequency = 0.0031
+	var meander := cfg.river_meander if cfg != null else 1.0
 	for fx in river_xs:
 		var x0: float = map_size.x * fx
 		var pts := PackedVector2Array()
+		var wmul := PackedFloat32Array()
 		var y := -100.0
 		var off := randf() * 10000.0
 		while y < map_size.y + 100.0:
-			pts.append(Vector2(x0 + n.get_noise_1d(y + off) * 1300.0 * minf(1.0, map_size.x / 12000.0), y))
+			var x := x0 + n.get_noise_1d(y + off) * 1300.0 * minf(1.0, map_size.x / 12000.0)
+			var lively := smoothstep(-0.25, 0.35, calm.get_noise_1d(y + off * 0.7))
+			x += bend.get_noise_1d(y + off * 1.3) * 210.0 * lively * meander
+			pts.append(Vector2(x, y))
+			wmul.append(0.80 + 0.45 * (wn.get_noise_1d(y + off) * 0.5 + 0.5) + 0.25 * lively)
 			y += 60.0
-		rivers.append([pts, randf_range(55.0, 80.0)])
+		rivers.append([pts, randf_range(55.0, 80.0) * (cfg.river_width if cfg != null else 1.0), wmul])
 
 
 func river_distance(p: Vector2) -> float:
@@ -955,6 +1148,8 @@ func _site_ok(p: Vector2, min_river := 280.0) -> bool:
 		return false
 	var ci := _ci(p)
 	if mount_d[ci] > MOUNT_T * 255.0 - 30.0 or swamp_d[ci] > swamp_t * 255.0:
+		return false
+	if MapWater.near_stream(self, p, 4):
 		return false
 	return river_distance(p) > min_river
 
@@ -1030,8 +1225,9 @@ func _place_sites() -> void:
 		sites.append([_fix_site(c), true, names.pop_front()])
 	var vnames := VILLAGE_NAMES.duplicate()
 	vnames.shuffle()
-	var cols := maxi(3, roundi(7.0 * map_size.x / 12000.0))
-	var rows := maxi(2, roundi(4.0 * map_size.y / 8000.0))
+	var dens := sqrt(cfg.settlement_density)
+	var cols := maxi(3, roundi(7.0 * map_size.x / 12000.0 * dens))
+	var rows := maxi(2, roundi(4.0 * map_size.y / 8000.0 * dens))
 	for gy in rows:
 		for gx in cols:
 			var p := Vector2((gx + 0.5) / cols * map_size.x, (gy + 0.5) / rows * map_size.y)
@@ -1051,25 +1247,8 @@ func _place_sites() -> void:
 # ------------------------------------------------------------------ drogi
 
 func _make_roads() -> void:
-	var done := {}
-	for i in sites.size():
-		var a: Vector2 = sites[i][0]
-		var order: Array = range(sites.size())
-		order.sort_custom(func(x: int, y: int) -> bool:
-			return a.distance_to(sites[x][0]) < a.distance_to(sites[y][0]))
-		var links := 0
-		for j in order:
-			if j == i:
-				continue
-			var key := "%d-%d" % [mini(i, j), maxi(i, j)]
-			if not done.has(key):
-				var b: Vector2 = sites[j][0]
-				if a.distance_to(b) < 3200.0 or links == 0:
-					done[key] = true
-					roads.append(_road_avoid_lakes(_road_curve(a, b)))
-			links += 1
-			if links >= 3:
-				break
+	## Sieć dróg: graf osad prowadzony po terenie (patrz MapRoads). Tu zostaje tylko wykrycie mostów.
+	MapRoads.new().build(self, land, cfg)
 	# Mosty: tam, gdzie droga przecina rzekę.
 	for road in roads:
 		var rp: PackedVector2Array = road
@@ -1080,7 +1259,14 @@ func _make_roads() -> void:
 				for m in pts.size() - 1:
 					var hit = Geometry2D.segment_intersects_segment(rp[k], rp[k + 1], pts[m], pts[m + 1])
 					if hit != null:
-						bridges.append([hit, (rp[k + 1] - rp[k]).angle(), float(r[1]), ri])
+						var near := false     # dwie drogi schodzące się przy rzece dzielą jeden most
+						for ob in bridges:
+							if (ob[0] as Vector2).distance_to(hit) < 110.0:
+								near = true
+								break
+						if not near:
+							var rw: PackedFloat32Array = r[2]
+							bridges.append([hit, (rp[k + 1] - rp[k]).angle(), float(r[1]) * rw[m], ri])
 
 
 func _lake_wet(p: Vector2) -> bool:
@@ -1169,6 +1355,7 @@ func _make_fords() -> void:
 	fords.clear()
 	for b in bridges:
 		fords.append([b[0], int(b[3]), true])
+		_clear_area(b[0], 330.0, false, false, false, true)     # dojście do mostu po suchym
 	for ri in rivers.size():
 		var has := false
 		for f in fords:
@@ -1198,6 +1385,15 @@ func _build_ford_map() -> void:
 		for y in range(maxi(0, cy - rc), mini(fh, cy + rc + 1)):
 			for x in range(maxi(0, cx - rc), mini(fw, cx + rc + 1)):
 				if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rc * rc:
+					ford_d[y * fw + x] = 255
+	# strumienie są płytkie na całej długości
+	for st in streams:
+		var sp: PackedVector2Array = st[0]
+		for q in sp:
+			var sx := int(q.x / FEAT)
+			var sy := int(q.y / FEAT)
+			for y in range(maxi(0, sy - 5), mini(fh, sy + 6)):
+				for x in range(maxi(0, sx - 5), mini(fw, sx + 6)):
 					ford_d[y * fw + x] = 255
 
 
@@ -1331,15 +1527,19 @@ func _rasterize_features() -> void:
 	var water := Color(1, 0, 1, 1)
 	var road := Color(0, 1, 0, 1)
 	for r in rivers:
-		var pts: PackedVector2Array = r[0]
-		var width: float = r[1]
-		_stamp_line(img, pts, width + 50.0, bank, 1.0)
+		_stamp_river(img, r, 76.0, bank, 1.0)       # szeroki, wilgotny brzeg: trzciny, muł, łęgi
+	for st in streams:
+		_stamp_line(img, st[0], float(st[1]) + 38.0, bank, 1.0)
 	for r in rivers:
-		var pts: PackedVector2Array = r[0]
-		var width: float = r[1]
-		_stamp_line(img, pts, width, water, 0.85)
-	for rd in roads:
-		_stamp_line(img, rd, ROAD_WIDTH, road, 1.0)
+		_stamp_river(img, r, 0.0, water, 0.85)
+	for st in streams:
+		# strumień rośnie z biegiem: górny bieg węższy, dolny szerszy
+		var sp: PackedVector2Array = st[0]
+		var half := sp.size() / 2
+		_stamp_line(img, sp.slice(0, half + 1), float(st[1]) * 0.8, water, 0.9)
+		_stamp_line(img, sp.slice(half), float(st[1]) * 1.25, water, 0.9)
+	for i in roads.size():
+		_stamp_line(img, roads[i], road_width(i), road, 1.0)
 	for b in bridges:
 		# Szeroki most, by oddział mógł przejść (wąską kolumną - sucho, szerokim szykiem część wejdzie do wody).
 		var dir := Vector2.from_angle(b[1])
@@ -1354,6 +1554,19 @@ func _rasterize_features() -> void:
 		_stamp_line(rimg, rv[0], rv[1], Color(0.5, 0.5, 0.5), 1.0)
 		_stamp_line(rimg, rv[0], float(rv[1]) * 0.55, Color(1, 1, 1), 0.8)
 	ravine_d = rimg.get_data()
+
+
+func road_width(i: int) -> float:
+	## Szerokość drogi wg klasy: trakt, droga wiejska, droga polna.
+	return float(MapRoads.WIDTHS[road_class[i]]) if i < road_class.size() else ROAD_WIDTH
+
+
+func _stamp_river(img: Image, r: Array, extra: float, col: Color, wobble: float) -> void:
+	## Rzeka o zmiennej szerokości: stemplowana odcinek po odcinku.
+	var pts: PackedVector2Array = r[0]
+	var wmul: PackedFloat32Array = r[2]
+	for i in pts.size() - 1:
+		_stamp_line(img, PackedVector2Array([pts[i], pts[i + 1]]), float(r[1]) * (wmul[i] + wmul[i + 1]) * 0.5 + extra, col, wobble)
 
 
 func _stamp_line(img: Image, pts: PackedVector2Array, width: float, col: Color, wobble: float) -> void:
@@ -1798,7 +2011,8 @@ func _build_trees() -> void:
 			var p := Vector2(x + randf() * step, y + randf() * step)
 			var c := cell_at(p)
 			if c == FOREST:
-				if randf() < 0.9:
+				var depth := (float(forest_d[_ci(p)]) - thr) / 26.0
+				if randf() < clampf(0.62 + depth * 0.4, 0.62, 0.95) * cfg.tree_density:
 					_add_tree(p, _pick_kind())
 				if randf() < 0.5:
 					# runo leśne: paprocie, młode drzewka, kępy trawy, czasem kwiaty
@@ -1812,6 +2026,7 @@ func _build_trees() -> void:
 			x += step
 		y += step
 	_hedge_trees()
+	_strip_trees()
 	_line_trees()
 	_lone_trees()
 	_meadow_plants()
@@ -1850,6 +2065,7 @@ func _build_trees() -> void:
 	plants.material = _canopy_material(false)
 	plants.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	add_child(plants)
+	_fade_nodes.append(plants)
 	_pp = PackedVector2Array()
 	_ps = PackedFloat32Array()
 	_pv = PackedFloat32Array()
@@ -1862,9 +2078,9 @@ func _build_trees() -> void:
 		# rozmiar komórki atlasu (z marginesem) zamiast samej korony
 		var q := s * float(CANOPY_CELL) / float(CANOPY_SIZE)
 		var variant := variants[i]
-		var sh_off := Vector2(7, 8) * clampf(s / 30.0, 0.5, 1.2)
+		var sh_off := Vector2(7, 8) * clampf(s / 30.0, 0.5, 1.2) * tf("shadow_len", 1.0)
 		shadow_mm.set_instance_transform_2d(i, Transform2D(0.0, Vector2(q, q) * 1.04, 0.0, positions[i] + sh_off))
-		shadow_mm.set_instance_color(i, Color(0, 0, 0, 0.42))
+		shadow_mm.set_instance_color(i, Color(0, 0, 0, tf("shadow_a", 0.42)))
 		var sway_ph := randf()   # faza kołysania - ta sama dla korony i jej cienia
 		shadow_mm.set_instance_custom_data(i, Color(variant, sway_ph, 0, 0))
 		tree_mm.set_instance_transform_2d(i, Transform2D(0.0, Vector2(q, q), 0.0, positions[i]))
@@ -1883,6 +2099,7 @@ func _build_trees() -> void:
 	trees.material = _canopy_material(false)
 	trees.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	add_child(trees)
+	_fade_nodes.append(trees)
 
 	_tree_mm = tree_mm
 	_shadow_mm = shadow_mm
@@ -2040,9 +2257,12 @@ func _add_tree(p: Vector2, kind: String, scale := 1.0) -> void:
 			s = randf_range(24.0, 36.0)
 			var tc: Array = tv("tree_cols")
 			col = (tc[randi() % tc.size()] as Color).lerp(tc[randi() % tc.size()], randf() * 0.5) * randf_range(0.9, 1.08)
+	var mute := tf("tree_mute", 0.0)
+	if mute > 0.0 and kind != "dead":
+		col = col.lerp(leaf * randf_range(0.82, 1.06), mute)      # bez jaskrawych brzóz i wierzb
 	col.a = 1.0
 	_tp.append(p)
-	_ts.append(s * scale)
+	_ts.append(s * scale * tf("tree_scale", 1.0))
 	_tv.append(float(v))
 	_tc.append(col)
 
@@ -2080,6 +2300,7 @@ func _hedge_trees() -> void:
 					dens = 0.7          # szpaler drzew
 				elif r < 0.55:
 					dens = 0.16         # pojedyncze dęby w żywopłocie
+				dens = minf(dens * _veg(), 0.9)
 				var s0 := _fseed(c0)
 				var s1 := _fseed(c1)
 				var m := (s0 + s1) * 0.5
@@ -2098,13 +2319,60 @@ func _hedge_trees() -> void:
 						_add_tree(p, "bush" if randf() < 0.2 else _pick_kind(), 1.08)
 
 
+func _veg() -> float:
+	## Gęstość zadrzewień poza lasem: konfiguracja generatora razy mnożnik motywu.
+	return cfg.vegetation_density * tf("veg", 1.0)
+
+
+func _strip_trees() -> void:
+	## Drzewa i krzewy w pasach zarośli między zagonami - dokładnie tam, gdzie shader rysuje pas krzewów
+	## (te same hasze i ten sam podział bloku na zagony co w terrain.gdshader).
+	var ncx := ceili(map_size.x / FIELD_CELL)
+	var ncy := ceili(map_size.y / FIELD_CELL)
+	for cy in range(-1, ncy + 1):
+		for cx in range(-1, ncx + 1):
+			var c := Vector2i(cx + 1000, cy + 1000)
+			if _fkind(c) != 2:
+				continue
+			var hs := _hcell(c, 1)
+			var hs2 := _hcell(c, 2)
+			if hs2.y < tf("field_whole", 0.16):
+				continue                       # cały blok jednym polem
+			var sd := _fseed(c)
+			var fx := clampi(int(floor(sd.x / FARM_CELL)), 0, farm_w - 1)
+			var fy := clampi(int(floor(sd.y / FARM_CELL)), 0, farm_h - 1)
+			var ang := farm_d[(fy * farm_w + fx) * 4 + 1] / 255.0 * TAU + (hs.x - 0.5) * 0.5
+			var fdir := Vector2.from_angle(ang)
+			var fnrm := fdir.orthogonal() * -1.0     # jak w shaderze: (-sin, cos)
+			var strip_w := lerpf(78.0, 168.0, hs2.x) * tf("field_scale", 1.0) * cfg.field_size
+			for k in range(-5, 6):
+				var hk := _hcell(c + Vector2i(k * 17, k * 31), 3)
+				if hk.y < 0.72:
+					continue
+				var u := -FIELD_CELL
+				while u <= FIELD_CELL:
+					var q := sd + fnrm * (k * strip_w + 3.0) + fdir * u
+					u += randf_range(28.0, 60.0)
+					if randf() > 0.5 * _veg():
+						continue
+					if _nearest2(q)[0] != c:
+						continue
+					var p := _unwarp(q)
+					if _tree_ok(p):
+						_add_tree(p, "bush" if randf() < 0.4 else _pick_kind(), 0.9)
+
+
 func _line_trees() -> void:
 	## Aleje przy drogach i drzewa (wierzby, palmy) nad brzegami rzek - odcinkami, nie wszędzie.
 	var lines: Array = []
-	for rd in roads:
-		lines.append([rd, ROAD_WIDTH * 0.5 + 15.0, 0.25, "poplar"])
+	for i in roads.size():
+		# aleje przy traktach; przy drogach wiejskich rzadziej, przy polnych tylko pojedyncze drzewa
+		var rc: int = road_class[i] if i < road_class.size() else 1
+		lines.append([roads[i], road_width(i) * 0.5 + 15.0, float([0.34, 0.18, 0.06][rc]) * _veg(), "poplar"])
 	for r in rivers:
 		lines.append([r[0], float(r[1]) * 0.5 + 42.0, 0.45 if float(_kinds_w.get("palm", 0.0)) > 0.3 else 0.32, "willow"])
+	for st in streams:
+		lines.append([st[0], float(st[1]) * 0.5 + 16.0, 0.42, "willow"])
 	for ln in lines:
 		var pts: PackedVector2Array = ln[0]
 		var off: float = ln[1]
@@ -2145,7 +2413,7 @@ func _line_trees() -> void:
 
 func _lone_trees() -> void:
 	## Samotne drzewa i kępy drzew/krzewów na łąkach i pastwiskach.
-	var count := int(map_size.x * map_size.y / (520.0 * 520.0))
+	var count := int(map_size.x * map_size.y / (520.0 * 520.0) * _veg())
 	for k in count:
 		var p := Vector2(randf() * map_size.x, randf() * map_size.y)
 		var n := 1 + (randi() % 4 if randf() < 0.4 else 0)
@@ -2416,7 +2684,13 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 				var a := p.angle() + ph + r * bend                 # liście lekko wygięte
 				var fa := fposmod(a, TAU / nf) / (TAU / nf) - 0.5    # -0.5..0.5 w poprzek liścia
 				var width := wide * (1.0 - r * r) + 0.06
-				if absf(fa) < width or r < core:
+				if kind == "willow":
+					# wierzba: pełna, zaokrąglona korona o lekko ząbkowanym brzegu; witki widać w tonach, nie jako
+					# cienkie wypustki (te po obrysowaniu zamieniały się w ciemne frędzle wokół drzewa)
+					if r < 0.80 + 0.17 * (1.0 - 2.0 * absf(fa)):
+						mask[y * S + x] = 1.0
+						tone[y * S + x] = 0.92 - absf(fa) * 0.9 - r * 0.28 - (p.x + p.y) / (S * 1.6)
+				elif absf(fa) < width or r < core:
 					mask[y * S + x] = 1.0
 					var l := 0.95 - absf(fa) / maxf(width, 0.01) * 0.6 - r * 0.25 - (p.x + p.y) / (S * 1.6)
 					if r < core:

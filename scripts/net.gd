@@ -493,6 +493,10 @@ func _r_cmd(c: Array) -> void:
 			var r := b.reg_by_id(int(c[1]))
 			if _own(r, sender):
 				r.order_fire_at_will(bool(c[2]))
+		"pace":
+			var r := b.reg_by_id(int(c[1]))
+			if _own(r, sender):
+				r.order_pace(bool(c[2]))
 		"ammo":
 			var r := b.reg_by_id(int(c[1]))
 			if _own(r, sender):
@@ -540,11 +544,12 @@ func _build_snapshot() -> Array:
 			pos.encode_u16(i * 4 + 2, clampi(int(p.y * 2.0), 0, 65535))
 			aim[i] = int(fposmod(r.s_aim[i], TAU) / TAU * 255.0) & 255
 			hp[i] = clampi(int(r.s_hp[i]), 0, 255)
-		var flags := (1 if r._in_column else 0) | (2 if r.square else 0) | (4 if r.garrisoned else 0) | (8 if r.march_mode else 0)
+		var flags := (1 if r._in_column else 0) | (2 if r.square else 0) | (4 if r.garrisoned else 0) | (8 if r.march_mode else 0) | (16 if r.slow_pace else 0)
 		regs.append([r.net_id, r.team, r.unit_key, r.reg_name, r.center, r.facing, int(r.state), r.morale, flags,
 			r.limber_u, r.base_files, r.initial_count, _rid(r.fire_target), _rid(r.attack_target), r.move_target,
 			PackedVector2Array(r.waypoints), r.in_water_ratio, r.surround_mask, r.flanked_until - b.sim_time,
-			pos, aim, hp, r._gun_ang, r.move_facing, int(r._needs_limber), r.commander, r.stamina])
+			pos, aim, hp, r._gun_ang, r.move_facing, int(r._needs_limber), r.commander, r.stamina,
+			r.s_role, r._flag_down, r._flag_pos])
 	var setts: Array = []
 	for s in b.settlements:
 		setts.append([s.faction, s.capture, s.capture_team, s.contested, s.queue])
@@ -654,6 +659,7 @@ func _apply_reg(r: Regiment, e: Array) -> void:
 	r.square = flags & 2 != 0
 	r.garrisoned = flags & 4 != 0
 	r.march_mode = flags & 8 != 0
+	r.slow_pace = flags & 16 != 0
 	r.limber_u = e[9]
 	r.base_files = e[10]
 	r.initial_count = e[11]
@@ -682,6 +688,10 @@ func _apply_reg(r: Regiment, e: Array) -> void:
 	r.commander = e[25]
 	if e.size() > 26:
 		r.stamina = e[26]
+	if e.size() > 29 and (e[27] as PackedByteArray).size() == n:
+		r.s_role = e[27]
+		r._flag_down = e[28]
+		r._flag_pos = e[29]
 	r._rest_key = Vector3(INF, INF, INF)
 
 
@@ -715,6 +725,6 @@ func _replay(e: Array) -> void:
 		4: b.effects.add_spark(e[1])
 		5: b.effects.add_splash(e[1])
 		6: b.effects.add_hit_blood(e[1], e[2], e[3])
-		7: b.corpses.add_corpse(e[1], e[2], e[3], e[4], e[5] if e.size() > 5 else "")
+		7: b.corpses.add_corpse(e[1], e[2], e[3], e[4], e[5] if e.size() > 5 else "", e[6] if e.size() > 6 else false)
 		8: b.sfx.musket(e[1])
 		9: b.sfx.cannon(e[1])

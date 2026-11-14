@@ -242,7 +242,7 @@ func _update_drums(delta: float) -> void:
 		if r == null:
 			continue
 		var want := 0.0
-		if not quiet and is_instance_valid(r) and not r.dead and r.state == Regiment.State.MOVING:
+		if not quiet and is_instance_valid(r) and not r.dead and r.state == Regiment.State.MOVING and r.has_drummer():
 			want = zk * clampf(1.2 - (r as Regiment).centroid().distance_to(mid) / reach, 0.0, 1.0)
 		# narastanie ~0.6 s, wyciszanie ~1.2 s
 		_drum_vol[i] = move_toward(_drum_vol[i], want, delta * (1.6 if want > _drum_vol[i] else 0.8))
@@ -259,7 +259,7 @@ func _update_drums(delta: float) -> void:
 	# kandydaci: piechota w marszu, w kadrze, najbliżej środka
 	var cands: Array = []
 	for r in battle.regiments:
-		if r.kind != "inf" or r.dead or r.state != Regiment.State.MOVING or _drum_reg.has(r):
+		if r.kind != "inf" or r.dead or r.state != Regiment.State.MOVING or _drum_reg.has(r) or not r.has_drummer():
 			continue
 		var d := r.centroid().distance_to(mid)
 		if d < reach * 0.75 and now >= float(_drum_next.get(r, 0.0)):
