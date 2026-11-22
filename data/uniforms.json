@@ -1105,9 +1105,9 @@
  "fr_fusiliers": {
   "look": {
    "coat": [
-    0.13,
-    0.18,
-    0.4
+    0.12,
+    0.16,
+    0.36
    ],
    "facing": [
     0.92,
@@ -1131,19 +1131,19 @@
    "big": 1.0
   },
   "look_by_nation": {},
-  "note": "Imperial blue (darker than team blue), white lapels, red collar/cuffs, blue straps piped red; company pompon. | Sprite matched to portrait assets/units/fr/fr_fusiliers.png (2026-11-09)."
+  "note": "Imperial blue (darker than team blue), white lapels, red collar/cuffs, blue straps piped red; company pompon. | Sprite matched to portrait assets/units/fr/fr_fusiliers.png (2026-11-09). | 2026-11-15: matched to the new portrait assets/units/fr/fr_fusiliers.png."
  },
  "fr_chasseurs": {
   "look": {
    "coat": [
     0.1,
-    0.19,
+    0.13,
     0.27
    ],
    "facing": [
-    0.12,
-    0.42,
-    0.25
+    0.82,
+    0.16,
+    0.14
    ],
    "hat": "shako",
    "hat_col": [
@@ -1153,8 +1153,8 @@
    ],
    "plume": [
     0.1,
-    0.45,
-    0.25
+    0.42,
+    0.22
    ],
    "belts": true,
    "pack": true,
@@ -1162,7 +1162,7 @@
    "big": 1.0
   },
   "look_by_nation": {},
-  "note": "Light infantry: all-blue coat, pointed lapels piped white, green epaulettes and plume (facing was yellow). | Sprite matched to portrait assets/units/fr/fr_chasseurs.png (2026-11-09)."
+  "note": "Light infantry: all-blue coat, pointed lapels piped white, green epaulettes and plume (facing was yellow). | Sprite matched to portrait assets/units/fr/fr_chasseurs.png (2026-11-09). | 2026-11-15: matched to the new portrait assets/units/fr/fr_chasseurs.png."
  },
  "fr_voltigeurs": {
   "look": {
@@ -1231,8 +1231,8 @@
   "look": {
    "coat": [
     0.13,
-    0.28,
-    0.17
+    0.32,
+    0.19
    ],
    "facing": [
     0.8,
@@ -1246,9 +1246,9 @@
     0.09
    ],
    "plume": [
-    0.7,
-    0.14,
-    0.12
+    0.12,
+    0.42,
+    0.2
    ],
    "belts": true,
    "pack": true,
@@ -1256,7 +1256,7 @@
    "big": 1.0
   },
   "look_by_nation": {},
-  "note": "ok - dark green, scarlet facings (1st-3rd regts), black shako, green plume. | Sprite matched to portrait assets/units/fr/fr_chass_cheval.png (2026-11-09)."
+  "note": "ok - dark green, scarlet facings (1st-3rd regts), black shako, green plume. | Sprite matched to portrait assets/units/fr/fr_chass_cheval.png (2026-11-09). | 2026-11-15: matched to the new portrait assets/units/fr/fr_chass_cheval.png."
  },
  "fr_hussars": {
   "look": {
@@ -1292,8 +1292,8 @@
  "fr_dragoons": {
   "look": {
    "coat": [
-    0.14,
-    0.3,
+    0.13,
+    0.32,
     0.18
    ],
    "facing": [
@@ -1303,14 +1303,14 @@
    ],
    "hat": "helmet",
    "hat_col": [
-    0.85,
-    0.68,
-    0.28
+    0.14,
+    0.12,
+    0.1
    ],
    "plume": [
-    0.08,
-    0.08,
-    0.09
+    0.06,
+    0.06,
+    0.07
    ],
    "belts": true,
    "pack": true,
@@ -1318,7 +1318,7 @@
    "big": 1.0
   },
   "look_by_nation": {},
-  "note": "ok - green coat, scarlet facings (1st Dragoons), brass helmet with black mane. | Sprite matched to portrait assets/units/fr/fr_dragoons.png (2026-11-09)."
+  "note": "ok - green coat, scarlet facings (1st Dragoons), brass helmet with black mane. | Sprite matched to portrait assets/units/fr/fr_dragoons.png (2026-11-09). | 2026-11-15: matched to the new portrait assets/units/fr/fr_dragoons.png."
  },
  "fr_art6": {
   "look": {
@@ -3509,5 +3509,883 @@
   },
   "look_by_nation": {},
   "note": "ok - Portuguese line: dark blue, white facings, barretina shako. | Sprite matched to portrait assets/units/gb/gb_port_line.png (2026-11-09)."
+ },
+ "at_fusiliers": {
+  "look": {
+   "coat": [
+    0.93,
+    0.92,
+    0.87
+   ],
+   "facing": [
+    0.75,
+    0.13,
+    0.15
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.95,
+    0.8,
+    0.2
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Austrian German line infantry: white coat, red facings, black shako with yellow-black pompon."
+ },
+ "at_grenadiers": {
+  "look": {
+   "coat": [
+    0.93,
+    0.92,
+    0.87
+   ],
+   "facing": [
+    0.25,
+    0.4,
+    0.75
+   ],
+   "hat": "bearskin",
+   "hat_col": [
+    0.13,
+    0.1,
+    0.08
+   ],
+   "plume": [
+    0.85,
+    0.68,
+    0.28
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Hungarian grenadiers: white coat, light blue facings, bearskin with brass plate."
+ },
+ "at_hussars": {
+  "look": {
+   "coat": [
+    0.2,
+    0.3,
+    0.6
+   ],
+   "facing": [
+    0.93,
+    0.8,
+    0.25
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.95,
+    0.8,
+    0.2
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Hungarian hussars: blue dolman with yellow braid, black shako."
+ },
+ "at_dragoons": {
+  "look": {
+   "coat": [
+    0.93,
+    0.92,
+    0.87
+   ],
+   "facing": [
+    0.75,
+    0.13,
+    0.15
+   ],
+   "hat": "helmet",
+   "hat_col": [
+    0.12,
+    0.1,
+    0.08
+   ],
+   "plume": [
+    0.12,
+    0.1,
+    0.06
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Austrian dragoons: white coat, red facings, black crested helmet."
+ },
+ "at_cuirassiers": {
+  "look": {
+   "coat": [
+    0.93,
+    0.92,
+    0.87
+   ],
+   "facing": [
+    0.75,
+    0.13,
+    0.15
+   ],
+   "hat": "helmet",
+   "hat_col": [
+    0.12,
+    0.1,
+    0.08
+   ],
+   "plume": [
+    0.12,
+    0.1,
+    0.06
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0,
+   "cuirass": true
+  },
+  "look_by_nation": {},
+  "note": "Austrian cuirassiers: white coat, black front-only cuirass, crested helmet."
+ },
+ "at_art6": {
+  "look": {
+   "coat": [
+    0.45,
+    0.32,
+    0.2
+   ],
+   "facing": [
+    0.75,
+    0.13,
+    0.15
+   ],
+   "hat": "round",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Austrian artillery: roe-deer brown coat, red facings, round hat."
+ },
+ "at_art12": {
+  "look": {
+   "coat": [
+    0.45,
+    0.32,
+    0.2
+   ],
+   "facing": [
+    0.75,
+    0.13,
+    0.15
+   ],
+   "hat": "round",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Austrian position battery: roe-deer brown coat, red facings, round hat."
+ },
+ "pr_musketeers": {
+  "look": {
+   "coat": [
+    0.11,
+    0.14,
+    0.33
+   ],
+   "facing": [
+    0.8,
+    0.15,
+    0.13
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.95,
+    0.95,
+    0.95
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Prussian musketeers: dark blue coat, red facings, black shako with white pompon."
+ },
+ "pr_grenadiers": {
+  "look": {
+   "coat": [
+    0.11,
+    0.14,
+    0.33
+   ],
+   "facing": [
+    0.8,
+    0.15,
+    0.13
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.05
+  },
+  "look_by_nation": {},
+  "note": "Prussian grenadiers: dark blue coat, red facings, shako with tall black plume."
+ },
+ "pr_hussars": {
+  "look": {
+   "coat": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "facing": [
+    0.9,
+    0.9,
+    0.92
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.92,
+    0.92,
+    0.92
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Leib-Hussars: black dolman, white braid, death's head badge."
+ },
+ "pr_dragoons": {
+  "look": {
+   "coat": [
+    0.42,
+    0.6,
+    0.85
+   ],
+   "facing": [
+    0.8,
+    0.15,
+    0.13
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.95,
+    0.95,
+    0.95
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Prussian dragoons: light blue coat, red facings, shako."
+ },
+ "pr_cuirassiers": {
+  "look": {
+   "coat": [
+    0.93,
+    0.92,
+    0.87
+   ],
+   "facing": [
+    0.8,
+    0.15,
+    0.13
+   ],
+   "hat": "helmet",
+   "hat_col": [
+    0.1,
+    0.1,
+    0.1
+   ],
+   "plume": [
+    0.08,
+    0.08,
+    0.08
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0,
+   "cuirass": true
+  },
+  "look_by_nation": {},
+  "note": "Prussian cuirassiers: white kollet, black crested leather helmet."
+ },
+ "pr_art6": {
+  "look": {
+   "coat": [
+    0.11,
+    0.14,
+    0.33
+   ],
+   "facing": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Prussian foot artillery: dark blue coat, black facings piped red."
+ },
+ "pr_art12": {
+  "look": {
+   "coat": [
+    0.11,
+    0.14,
+    0.33
+   ],
+   "facing": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Prussian 12-pounder battery: dark blue coat, black facings piped red."
+ },
+ "ru_musketeers": {
+  "look": {
+   "coat": [
+    0.12,
+    0.32,
+    0.25
+   ],
+   "facing": [
+    0.8,
+    0.15,
+    0.13
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.95,
+    0.95,
+    0.95
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Russian musketeers: dark green coat, red collar and cuffs, kiwer shako."
+ },
+ "ru_grenadiers": {
+  "look": {
+   "coat": [
+    0.1,
+    0.24,
+    0.15
+   ],
+   "facing": [
+    0.8,
+    0.13,
+    0.12
+   ],
+   "hat": "bearskin",
+   "hat_col": [
+    0.85,
+    0.68,
+    0.28
+   ],
+   "plume": [
+    0.8,
+    0.13,
+    0.12
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.2
+  },
+  "look_by_nation": {},
+  "note": "Pavlovsk grenadiers: dark green coat, red facings, brass mitre cap."
+ },
+ "ru_cossacks": {
+  "look": {
+   "coat": [
+    0.14,
+    0.17,
+    0.36
+   ],
+   "facing": [
+    0.8,
+    0.12,
+    0.12
+   ],
+   "hat": "busby",
+   "hat_col": [
+    0.1,
+    0.08,
+    0.07
+   ],
+   "plume": [
+    0.8,
+    0.12,
+    0.12
+   ],
+   "belts": false,
+   "pack": true,
+   "civil": true,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Don Cossacks: dark blue coat with red stripe, fur cap with red bag."
+ },
+ "ru_dragoons": {
+  "look": {
+   "coat": [
+    0.12,
+    0.32,
+    0.25
+   ],
+   "facing": [
+    0.95,
+    0.55,
+    0.15
+   ],
+   "hat": "helmet",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Russian dragoons: dark green coat, black crested leather helmet."
+ },
+ "ru_cuirassiers": {
+  "look": {
+   "coat": [
+    0.93,
+    0.92,
+    0.87
+   ],
+   "facing": [
+    0.8,
+    0.15,
+    0.13
+   ],
+   "hat": "helmet",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0,
+   "cuirass": true
+  },
+  "look_by_nation": {},
+  "note": "Russian cuirassiers: white kollet, black cuirass, black crested helmet."
+ },
+ "ru_art6": {
+  "look": {
+   "coat": [
+    0.1,
+    0.22,
+    0.14
+   ],
+   "facing": [
+    0.8,
+    0.13,
+    0.12
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Russian foot artillery: dark green coat, black collar piped red."
+ },
+ "ru_art12": {
+  "look": {
+   "coat": [
+    0.1,
+    0.22,
+    0.14
+   ],
+   "facing": [
+    0.8,
+    0.13,
+    0.12
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Russian position battery: dark green coat, black collar piped red."
+ },
+ "pl_fusiliers": {
+  "look": {
+   "coat": [
+    0.1,
+    0.14,
+    0.4
+   ],
+   "facing": [
+    0.8,
+    0.1,
+    0.26
+   ],
+   "hat": "czapka",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.95,
+    0.95,
+    0.95
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Duchy of Warsaw fusiliers: navy kurtka, crimson facings, black czapka."
+ },
+ "pl_grenadiers": {
+  "look": {
+   "coat": [
+    0.1,
+    0.14,
+    0.4
+   ],
+   "facing": [
+    0.8,
+    0.1,
+    0.26
+   ],
+   "hat": "bearskin",
+   "hat_col": [
+    0.13,
+    0.1,
+    0.08
+   ],
+   "plume": [
+    0.85,
+    0.12,
+    0.12
+   ],
+   "belts": true,
+   "pack": true,
+   "civil": false,
+   "big": 1.05
+  },
+  "look_by_nation": {},
+  "note": "Polish grenadiers: navy kurtka, crimson facings, bearskin with red plume."
+ },
+ "pl_uhlans": {
+  "look": {
+   "coat": [
+    0.1,
+    0.14,
+    0.4
+   ],
+   "facing": [
+    0.8,
+    0.1,
+    0.26
+   ],
+   "hat": "czapka",
+   "hat_col": [
+    0.78,
+    0.1,
+    0.24
+   ],
+   "plume": [
+    0.95,
+    0.95,
+    0.95
+   ],
+   "belts": true,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Polish uhlans: navy kurtka, crimson czapka and plastron."
+ },
+ "pl_chasseurs": {
+  "look": {
+   "coat": [
+    0.12,
+    0.34,
+    0.2
+   ],
+   "facing": [
+    0.8,
+    0.1,
+    0.26
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.15,
+    0.45,
+    0.2
+   ],
+   "belts": true,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Polish mounted rifles: dark green kurtka, crimson facings, shako."
+ },
+ "pl_cuirassiers": {
+  "look": {
+   "coat": [
+    0.1,
+    0.14,
+    0.4
+   ],
+   "facing": [
+    0.8,
+    0.1,
+    0.26
+   ],
+   "hat": "helmet",
+   "hat_col": [
+    0.75,
+    0.75,
+    0.78
+   ],
+   "plume": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "belts": true,
+   "pack": false,
+   "civil": false,
+   "big": 1.0,
+   "cuirass": true
+  },
+  "look_by_nation": {},
+  "note": "14th Cuirassiers: navy coat, crimson facings, steel cuirass and helmet."
+ },
+ "pl_art6": {
+  "look": {
+   "coat": [
+    0.1,
+    0.26,
+    0.16
+   ],
+   "facing": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.85,
+    0.12,
+    0.12
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Polish foot artillery: dark green coat, black facings piped red."
+ },
+ "pl_art12": {
+  "look": {
+   "coat": [
+    0.1,
+    0.26,
+    0.16
+   ],
+   "facing": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "hat": "shako",
+   "hat_col": [
+    0.08,
+    0.08,
+    0.09
+   ],
+   "plume": [
+    0.85,
+    0.12,
+    0.12
+   ],
+   "belts": false,
+   "pack": false,
+   "civil": false,
+   "big": 1.0
+  },
+  "look_by_nation": {},
+  "note": "Polish 12-pounder battery: dark green coat, black facings piped red."
  }
 }

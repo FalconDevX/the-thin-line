@@ -9,7 +9,23 @@ enum { GRAZE, WALK, ALERT, FLEE }
 const LIGHT := Vector2(-0.7, -0.7)
 const SHADOW_OFF := Vector2(2.2, 2.6)
 
-var animals: Array = []   # słowniki: kind, pos, head (kierunek), state, t (licznik stanu), ph (faza animacji), vel, alpha, dir
+var animals: Array[Animal] = []
+var _rng := RandomNumberGenerator.new()   # jeden generator do rysowania sierści (zamiast nowego przy każdym zwierzęciu)
+
+
+class Animal:
+	var kind := 0
+	var pos := Vector2.ZERO
+	var head := 0.0      # kierunek łba
+	var state := 0
+	var t := 0.0         # licznik stanu
+	var ph := 0.0        # faza animacji
+	var vel := Vector2.ZERO
+	var alpha := 1.0
+	var dir := Vector2.ZERO
+	var bob := 0.0
+	var seed := 0
+	var buck := false
 var birds: BirdFlock = null
 var shelter := Vector2.DOWN   # w którą stronę jest głąb lasu (tam się ucieka)
 
@@ -87,27 +103,49 @@ func add_birds(around: Vector2, n: int, spread: float) -> void:
 
 
 func _add(kind: int, p: Vector2) -> void:
-	animals.append({"kind": kind, "pos": p, "head": randf() * TAU, "state": GRAZE, "t": randf_range(0.5, 4.0),
-		"ph": randf() * TAU, "vel": Vector2.ZERO, "alpha": 1.0, "dir": Vector2.ZERO, "bob": 0.0, "seed": randi(), "buck": randf() < 0.35})
+	var a := Animal.new()
+	a.kind = kind
+	a.pos = p
+	a.head = randf() * TAU
+	a.state = GRAZE
+	a.t = randf_range(0.5, 4.0)
+	a.ph = randf() * TAU
+	a.seed = randi()
+	a.buck = randf() < 0.35
+	animals.append(a)
 
 
 func startle(from: Vector2, radius := 900.0) -> void:
 	## Huk w pobliżu: zwierzęta podrywają łby i (po chwili wahania) uciekają w las; ptaki się zrywają.
 	for a in animals:
-		if a["state"] == FLEE or (a["pos"] as Vector2).distance_to(from) > radius:
+		if a.state == FLEE or (a.pos as Vector2).distance_to(from) > radius:
 			continue
-		var away: Vector2 = ((a["pos"] as Vector2) - from).normalized()
-		a["dir"] = (away * 0.6 + shelter * 1.0).normalized().rotated(randf_range(-0.45, 0.45))
-		a["state"] = ALERT
-		a["t"] = randf_range(0.1, 0.5) if a["kind"] == RABBIT else randf_range(0.25, 0.7)
+		var away: Vector2 = ((a.pos as Vector2) - from).normalized()
+		a.dir = (away * 0.6 + shelter * 1.0).normalized().rotated(randf_range(-0.45, 0.45))
+		a.state = ALERT
+		a.t = randf_range(0.1, 0.5) if a.kind == RABBIT else randf_range(0.25, 0.7)
 	if birds != null:
 		birds.scatter(from)
 
 
+var _drawn := false
+
+
+func _view() -> Rect2:
+	return (get_viewport().get_canvas_transform().affine_inverse() * get_viewport_rect()).grow(40.0)
+
+
 func _process(dt: float) -> void:
+	var view := _view()
+	var any := false
 	for a in animals:
 		_tick(a, dt)
-	queue_redraw()
+		if a.alpha > 0.01 and view.has_point(a.pos):
+			any = true
+	# przerysowanie tylko, gdy któreś zwierzę jest w kadrze (albo trzeba wyczyścić ostatni obraz)
+	if any or _drawn:
+		queue_redraw()
+	_drawn = any
 
 
 func _speed(kind: int, state: int) -> float:
@@ -116,56 +154,56 @@ func _speed(kind: int, state: int) -> float:
 	return [7.0, 6.0, 9.0][kind]
 
 
-func _tick(a: Dictionary, dt: float) -> void:
-	a["t"] -= dt
-	var st: int = a["state"]
-	var kind: int = a["kind"]
+func _tick(a: Animal, dt: float) -> void:
+	a.t -= dt
+	var st: int = a.state
+	var kind: int = a.kind
 	match st:
 		GRAZE:
-			a["ph"] += dt * 2.0
-			if a["t"] <= 0.0:
+			a.ph += dt * 2.0
+			if a.t <= 0.0:
 				var r := randf()
 				if r < 0.45:
-					a["state"] = WALK
-					a["dir"] = Vector2.from_angle((a["head"] as float) + randf_range(-1.2, 1.2))
-					a["t"] = randf_range(0.6, 1.8) if kind != RABBIT else randf_range(0.25, 0.6)
+					a.state = WALK
+					a.dir = Vector2.from_angle((a.head as float) + randf_range(-1.2, 1.2))
+					a.t = randf_range(0.6, 1.8) if kind != RABBIT else randf_range(0.25, 0.6)
 				elif r < 0.7:
-					a["state"] = ALERT   # podniesiony łeb, nasłuchuje
-					a["dir"] = Vector2.ZERO
-					a["t"] = randf_range(0.8, 2.0)
+					a.state = ALERT   # podniesiony łeb, nasłuchuje
+					a.dir = Vector2.ZERO
+					a.t = randf_range(0.8, 2.0)
 				else:
-					a["t"] = randf_range(1.5, 4.0)
+					a.t = randf_range(1.5, 4.0)
 		WALK, FLEE:
-			var d: Vector2 = a["dir"]
+			var d: Vector2 = a.dir
 			var want := d.angle()
-			a["head"] = rotate_toward(a["head"], want, dt * (9.0 if st == FLEE else 3.0))
+			a.head = rotate_toward(a.head, want, dt * (9.0 if st == FLEE else 3.0))
 			var spd := _speed(kind, st)
 			if kind == RABBIT:
 				# królik kica: ruch zrywami
-				var hop := maxf(0.0, sin(a["ph"]))
-				a["ph"] += dt * (16.0 if st == FLEE else 9.0)
-				a["bob"] = hop
+				var hop := maxf(0.0, sin(a.ph))
+				a.ph += dt * (16.0 if st == FLEE else 9.0)
+				a.bob = hop
 				spd *= hop * 2.0
 			else:
-				a["ph"] += dt * (14.0 if st == FLEE else 5.0)
-				a["bob"] = absf(sin(a["ph"])) if st == FLEE else 0.0
-			a["pos"] += Vector2.from_angle(a["head"]) * spd * dt
+				a.ph += dt * (14.0 if st == FLEE else 5.0)
+				a.bob = absf(sin(a.ph)) if st == FLEE else 0.0
+			a.pos += Vector2.from_angle(a.head) * spd * dt
 			if st == FLEE:
-				a["dir"] = d.rotated(sin(a["ph"] * 0.15) * 0.3 * dt)
-				if a["t"] < -2.6:
-					a["alpha"] = maxf(0.0, a["alpha"] - dt * 0.8)   # zniknęły w gęstwinie
-			elif a["t"] <= 0.0:
-				a["state"] = GRAZE
-				a["bob"] = 0.0
-				a["t"] = randf_range(1.5, 5.0)
+				a.dir = d.rotated(sin(a.ph * 0.15) * 0.3 * dt)
+				if a.t < -2.6:
+					a.alpha = maxf(0.0, a.alpha - dt * 0.8)   # zniknęły w gęstwinie
+			elif a.t <= 0.0:
+				a.state = GRAZE
+				a.bob = 0.0
+				a.t = randf_range(1.5, 5.0)
 		ALERT:
-			if a["t"] <= 0.0:
-				if (a["dir"] as Vector2) != Vector2.ZERO:
-					a["state"] = FLEE   # spłoszone: w nogi
-					a["t"] = 0.0
+			if a.t <= 0.0:
+				if (a.dir as Vector2) != Vector2.ZERO:
+					a.state = FLEE   # spłoszone: w nogi
+					a.t = 0.0
 				else:
-					a["state"] = GRAZE
-					a["t"] = randf_range(1.5, 4.0)
+					a.state = GRAZE
+					a.t = randf_range(1.5, 4.0)
 
 
 # ------------------------------------------------------------------ rysowanie
@@ -177,10 +215,11 @@ func _ell(c: Vector2, rx: float, ry: float, ang: float, col: Color) -> void:
 
 
 func _draw() -> void:
+	var view := _view()
 	for a in animals:
-		if a["alpha"] <= 0.01:
+		if a.alpha <= 0.01 or not view.has_point(a.pos):
 			continue
-		match int(a["kind"]):
+		match int(a.kind):
 			DEER: _draw_deer(a, 1.0)
 			FAWN: _draw_deer(a, 0.68)
 			RABBIT: _draw_rabbit(a)
@@ -225,13 +264,13 @@ func _leaf(a: Vector2, b: Vector2, w: float, col: Color) -> void:
 	draw_colored_polygon(PackedVector2Array([a, m + n, b, m - n]), col)
 
 
-func _draw_deer(a: Dictionary, s: float) -> void:
-	var p: Vector2 = a["pos"]
-	var h: float = a["head"]
-	var al: float = a["alpha"]
-	var st: int = a["state"]
+func _draw_deer(a: Animal, s: float) -> void:
+	var p: Vector2 = a.pos
+	var h: float = a.head
+	var al: float = a.alpha
+	var st: int = a.state
 	var fawn := s < 0.9
-	var lift := float(a["bob"]) * 1.6 * s
+	var lift := float(a.bob) * 1.6 * s
 	var ll := LIGHT.rotated(-h)   # kierunek światła w układzie zwierzęcia
 	# łeb: pasąca się sarna sięga nisko przed siebie, czujna trzyma go wysoko (z góry szyja skrócona)
 	var hx := 11.4
@@ -244,10 +283,10 @@ func _draw_deer(a: Dictionary, s: float) -> void:
 	var hy := 0.0
 	var ha := 0.0
 	if st == GRAZE:
-		hy = sin(float(a["ph"]) * 0.7) * 0.9
-		ha = sin(float(a["ph"]) * 0.7) * 0.25
+		hy = sin(float(a.ph) * 0.7) * 0.9
+		ha = sin(float(a.ph) * 0.7) * 0.25
 	elif st == ALERT:
-		ha = sin(float(a["t"]) * 1.7) * 0.5   # rozgląda się
+		ha = sin(float(a.t) * 1.7) * 0.5   # rozgląda się
 		hy = ha * 1.2
 	var hp := Vector2(hx, hy)
 	var outline := Color(0.2, 0.12, 0.06, 0.85 * al)
@@ -263,7 +302,7 @@ func _draw_deer(a: Dictionary, s: float) -> void:
 	draw_set_transform(p - Vector2(lift, lift), h, Vector2(s, s))
 	# nogi: z góry widać je tylko w ruchu, gdy wysuwają się spod tułowia
 	if st == WALK or st == FLEE:
-		var ph := float(a["ph"])
+		var ph := float(a.ph)
 		var amp := 4.2 if st == FLEE else 1.8
 		var legs := [[Vector2(4.6, -1.9), 0.0], [Vector2(4.6, 1.9), PI if st == WALK else 0.3],
 			[Vector2(-6.4, -2.2), PI], [Vector2(-6.4, 2.2), 0.0 if st == WALK else PI + 0.3]]
@@ -286,8 +325,8 @@ func _draw_deer(a: Dictionary, s: float) -> void:
 		hp - nd * 0.8 + nn * 0.7 + ll * 0.3, nb + nn * 1.5 + ll * 0.4]), coat)
 	# ciemniejsza pręga grzbietu i sierść układająca się do tyłu
 	draw_line(Vector2(-6.5, 0), Vector2(5.0, 0), Color(0.42, 0.24, 0.11, 0.55 * al), 0.7)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = int(a["seed"])
+	var rng := _rng
+	rng.seed = int(a.seed)
 	for k in 22:
 		var x := rng.randf_range(-7.8, 5.6)
 		var half := 0.0
@@ -318,7 +357,7 @@ func _draw_deer(a: Dictionary, s: float) -> void:
 		_leaf(e0, e1, 0.75, outline)
 		_leaf(e0, e1, 0.6, coat)
 		_leaf(e0.lerp(e1, 0.2), e1.lerp(e0, 0.15), 0.3, Color(0.86, 0.72, 0.58, 0.8 * al))
-		if bool(a["buck"]) and not fawn:
+		if bool(a.buck) and not fawn:
 			# krótkie różki kozła: tyka z odnogą
 			var r0 := Vector2(-0.7, sg * 0.45)
 			var r1 := Vector2(-2.4, sg * 0.75)
@@ -328,12 +367,12 @@ func _draw_deer(a: Dictionary, s: float) -> void:
 	draw_set_transform(Vector2.ZERO)
 
 
-func _draw_rabbit(a: Dictionary) -> void:
-	var p: Vector2 = a["pos"]
-	var h: float = a["head"]
-	var al: float = a["alpha"]
-	var st: int = a["state"]
-	var hop := float(a["bob"])
+func _draw_rabbit(a: Animal) -> void:
+	var p: Vector2 = a.pos
+	var h: float = a.head
+	var al: float = a.alpha
+	var st: int = a.state
+	var hop := float(a.bob)
 	var s := 1.15
 	var lift := hop * 2.4
 	var ll := LIGHT.rotated(-h)
@@ -356,8 +395,8 @@ func _draw_rabbit(a: Dictionary) -> void:
 		_leaf(f0, f1, 0.55, Color(0.4, 0.33, 0.24, al))
 		draw_circle(Vector2(1.9 + hop * 0.8, sg * 0.75), 0.38, Color(0.42, 0.35, 0.26, al))   # przednie łapki
 	_shaded(RAB_BODY, Vector2.ZERO, ll * 0.5, outline, shade, fur, hi)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = int(a["seed"])
+	var rng := _rng
+	rng.seed = int(a.seed)
 	for k in 14:   # nakrapiana sierść (umaszczenie dzikie)
 		draw_circle(Vector2(rng.randf_range(-2.4, 1.6), rng.randf_range(-1.4, 1.4)), rng.randf_range(0.12, 0.22),
 			Color(0.2, 0.16, 0.12, 0.5 * al) if rng.randf() < 0.6 else Color(0.75, 0.68, 0.55, 0.5 * al))

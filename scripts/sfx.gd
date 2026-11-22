@@ -48,6 +48,15 @@ var _drum_reg: Array = []      # który pułk gra na danym odtwarzaczu (null = w
 var _drum_vol: Array[float] = []   # bieżąca głośność każdego werbla (płynne wejście/wyjście)
 var _drum_next := {}           # pułk -> czas (s), od którego dobosz może znów zacząć bić
 var _drum_t := 0.0
+# kroki maszerującego pułku (assets/sfx/march_N.wav, pętle): słychać z bliska, każdy pułk w marszu osobno
+const MARCH_MAX := 4           # najwyżej tyle pułków słychać naraz (najbliższe środka kadru)
+const MARCH_ZOOM := 1.3        # poniżej tego zbliżenia kroków nie słychać
+const MARCH_FULL_ZOOM := 2.6   # od tego zbliżenia pełna głośność
+var _march: Array[AudioStreamWAV] = []
+var _march_pool: Array[AudioStreamPlayer] = []
+var _march_reg: Array = []     # pułk przypisany do odtwarzacza (null = wolny)
+var _march_vol: Array[float] = []
+var _march_t := 0.0
 
 
 func setup(p_battle: Battle) -> void:
@@ -114,6 +123,18 @@ func setup(p_battle: Battle) -> void:
 		_drum_pool.append(dp)
 		_drum_reg.append(null)
 		_drum_vol.append(0.0)
+	for k in range(1, 9):
+		var mrec := _load_wav("res://assets/sfx/march_%d.wav" % k)
+		if mrec != null:
+			mrec.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			mrec.loop_begin = 0
+			mrec.loop_end = mrec.data.size() / (2 * (2 if mrec.stereo else 1))
+			_march.append(mrec)
+	if not _march.is_empty():
+		for i in MARCH_MAX:
+			_march_pool.append(_player())
+			_march_reg.append(null)
+			_march_vol.append(0.0)
 
 
 # ------------------------------------------------------------------ muzyka
@@ -284,11 +305,69 @@ func _update_drums(delta: float) -> void:
 		break   # na raz najwyżej jeden nowy werbel - wchodzą po kolei, nie razem
 
 
+func _marching(r) -> bool:
+	## Pułk idzie (nie szarżuje, nie ucieka, nie walczy wręcz).
+	return is_instance_valid(r) and not r.dead and r.state == Regiment.State.MOVING and r.reg_vel.length() > 2.0
+
+
+func _update_march(delta: float) -> void:
+	## Kroki armii: każdy pułk w marszu blisko kamery ma własną pętlę (zawsze ten sam wariant), głośniejszą,
+	## im bliżej środka kadru i im większe zbliżenie. Szarża jest wykluczona (wtedy gra tętent / okrzyk).
+	if _march_pool.is_empty():
+		return
+	var z := battle.cam.zoom.x
+	var quiet := battle.paused or battle.menu_open or battle.result_text != "" or z < MARCH_ZOOM or _autotest_quiet()
+	var zk := clampf((z - MARCH_ZOOM) / (MARCH_FULL_ZOOM - MARCH_ZOOM), 0.0, 1.0)
+	var mid := battle.cam.get_screen_center_position()
+	var reach := get_viewport().get_visible_rect().size.length() * 0.5 / maxf(z, 0.01)
+	for i in _march_pool.size():
+		var p := _march_pool[i]
+		var r = _march_reg[i]
+		if r == null:
+			continue
+		var want := 0.0
+		if not quiet and _marching(r):
+			want = zk * clampf(1.2 - (r as Regiment).centroid().distance_to(mid) / reach, 0.0, 1.0) * clampf(r.alive_count() / 60.0, 0.5, 1.0)
+		_march_vol[i] = move_toward(_march_vol[i], want, delta * (1.5 if want > _march_vol[i] else 1.0))
+		if want <= 0.0 and _march_vol[i] <= 0.005:
+			p.stop()
+			_march_reg[i] = null
+			_march_vol[i] = 0.0
+			continue
+		p.volume_db = linear_to_db(maxf(_march_vol[i], 0.0001) * maxf(GameSettings.sfx, 0.0001)) - 6.0
+	_march_t -= delta
+	if quiet or _march_t > 0.0:
+		return
+	_march_t = 0.3
+	var cands: Array = []
+	for r in battle.regiments:
+		if _march_reg.has(r) or not _marching(r):
+			continue
+		var d := r.centroid().distance_to(mid)
+		if d < reach * 0.9:
+			cands.append([d, r])
+	cands.sort_custom(func(a, b): return a[0] < b[0])
+	for c in cands:
+		var slot := _march_reg.find(null)
+		if slot < 0:
+			break
+		var r: Regiment = c[1]
+		var p := _march_pool[slot]
+		var hv := absi(r.reg_name.hash())
+		p.stream = _march[hv % _march.size()]                # każdy pułk zawsze ten sam wariant kroków
+		p.pitch_scale = 1.0 + float(hv % 7 - 3) * 0.015  # i lekko inne tempo, żeby się nie zlewały
+		p.volume_db = -80.0
+		p.play(randf() * 8.0)
+		_march_reg[slot] = r
+		_march_vol[slot] = 0.0
+
+
 func _process(delta: float) -> void:
 	if battle == null or not is_inside_tree():
 		return
 	_update_charge(delta)
 	_update_drums(delta)
+	_update_march(delta)
 	if _music == null or not is_instance_valid(_music):
 		_music = AudioStreamPlayer.new()
 		_music.volume_db = -80.0

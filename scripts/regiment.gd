@@ -27,6 +27,7 @@ const HORSE_VOLTE := 6.5      # stęp, którym koń idzie do przodu, gdy musi za
 const HORSE_MAX_TURN := 2.6   # rad/s - górny limit w galopie
 const HORSE_DRESS := 11.0     # tak blisko swojego miejsca koń już nie zatacza łuku, tylko dochodzi krokiem
 const HORSE_DRESS_SPEED := 8.0
+const HORSE_SIDESTEP := 0.3   # równając szereg koń idzie w bok najwyżej tak szybko (ułamek HORSE_DRESS_SPEED) - nie biega bokiem
 const DROWN_RATE := 0.035       # szansa na sekundę, że żołnierz w wodzie utonie
 const ART_DEPLOY_TIME := 4.0
 const STEP_CYCLE := 16.0            # droga, na której piechur robi dwa kroki (lewa + prawa)
@@ -76,6 +77,8 @@ var morale := 100.0
 var initial_count := 0
 var last_casualty_time := -100.0
 var last_fire_time := -100.0
+var spotted := true    # mgła wojny: czy wojska gracza widzą teraz ten (wrogi) pułk - liczy FogOfWar
+var fog_a := 1.0       # płynne pojawianie się / znikanie wrogiego pułku we mgle wojny
 var selected := false
 var dead := false
 var fled := false
@@ -103,14 +106,23 @@ var _si := -1                       # rysowanie: indeks właśnie rysowanej post
 var _sa := 0.0                       # rysowanie: kierunek, w który patrzy właśnie rysowana postać sztabu
 var jitter_scale := 1.0   # rozrzut ludzi wokół miejsc w szyku: 1 = musztra, więcej = bezład (np. jazda w bitewnym chaosie)
 # Szarża jazdy: po pierwszym kontakcie blok jeszcze pędzi, każdy koń uderza osobno, część przebija się przez szereg.
-const CHARGE_THROUGH_T := 2.2      # s: tyle najdłużej trwa przejazd szarży po pierwszym kontakcie
-const CHARGE_MIN_MOMENTUM := 0.3   # poniżej tego ułamka koni w pędzie szarża zamienia się w zwykłe zwarcie
+const CHARGE_THROUGH_T := 3.6      # s: tyle najdłużej trwa przejazd szarży po pierwszym kontakcie
+const CHARGE_MIN_MOMENTUM := 0.12   # poniżej tego ułamka koni w pędzie szarża zamienia się w zwykłe zwarcie
 const RIDER_STUCK := 0.3           # s_cool jeźdźca powyżej tej wartości = ugrzązł w szeregu wroga (stoi i walczy)
 var _charge_contact_t := -1.0      # czas pierwszego kontaktu szarży (-1 = jeszcze nie uderzyła)
 static var _old_charge := OS.get_cmdline_user_args().has("--oldcharge")   # test: stara szarża (porównanie)
 const PROC_DRAW_MAX_REGS := 24     # powyżej tylu pułków żołnierze bez gotowego sprite'a rysują się jako kropki
 const CONTACT_PIN := 4             # tylu stykających się żołnierzy wiąże pułk walką, gdy nikt nikogo nie atakuje
 var melee_enemies_prev: Array[Regiment] = []
+var _enemy_d := INF                # odległość do najbliższego walczącego wroga (liczona w _think)
+var morale_scar := 0.0             # trwały ubytek "sufitu" morale za przeżyte straty i ucieczki
+var _blown_until := -1.0           # jazda: konie zdyszane po szarży (do tej chwili)
+var cartridges := 0.0              # piechota: naboje w ładownicach całego pułku (sztuki)
+var _smoke := 0.0                  # 0..1: dym własnych salw przed frontem (pogarsza celność)
+var skirmish := false              # piechota w luźnym szyku tyralierskim
+var _skirm_files := 0
+var _skirm_spacing := 0.0
+var _low_ammo_said := false
 var _momentum := 1.0               # ułamek jeźdźców, którzy wciąż pędzą (liczone w _update_soldiers)
 var s_tgt_reg: Array = []
 var s_tgt_idx := PackedInt32Array()
@@ -147,6 +159,8 @@ var _forming := false              # przed marszem oddział najpierw spokojnie u
 var _form_time := 0.0
 var _cohesion := 0.0               # średnia odległość żołnierzy od ich miejsc w szyku
 var _disengage_until := -1.0
+var _break_from: Array = []    # pułki, z którymi gracz kazał przerwać walkę (rozkaz ataku na kogoś innego)
+var _break_until := -1.0
 var _last_autoface := -100.0
 var _idle_since := 0.0
 var waypoints: Array[Vector2] = []  # trasa (ostatni punkt = cel rozkazu)
@@ -215,6 +229,8 @@ func setup(p_team: int, p_name: String, key: String, p_center: Vector2, p_facing
 	# piechota gracza domyślnie strzela tylko na rozkaz; artyleria i AI - według uznania
 	fire_at_will = kind != "inf" or (team == 1 and not Net.active()) or not GameSettings.hold_fire
 	initial_count = count
+	if kind == "inf":
+		cartridges = AMMO_PER_MAN * count
 	for i in count:
 		s_jit.append(Vector2(randf_range(-0.9, 0.9), randf_range(-0.7, 0.7)))
 	for i in count:
@@ -229,6 +245,35 @@ func setup(p_team: int, p_name: String, key: String, p_center: Vector2, p_facing
 		s_block.append(0.0)
 		s_role.append(0)
 	_assign_staff()
+
+
+const AMMO_PER_MAN := 50.0    # naboi w ładownicy (realnie 50-60); kończą się po ~15 min ciągłego ognia
+const AMMO_REFILL_T := 60.0    # tyle sekund z dala od walki uzupełnia pełne ładownice z wozów amunicyjnych
+
+
+func ammo_frac() -> float:
+	## Ułamek pełnych ładownic (1 dla jazdy i artylerii, które nie liczą naboi).
+	if kind != "inf" or initial_count <= 0:
+		return 1.0
+	return clampf(cartridges / (AMMO_PER_MAN * maxf(1.0, s_pos.size())), 0.0, 1.0)
+
+
+func _update_ammo(dt: float) -> void:
+	## Dym własnych salw rzednie; ładownice uzupełniają wozy, gdy pułk stoi z dala od wroga.
+	_smoke *= exp(-dt / 7.0)
+	if kind != "inf":
+		return
+	var full := AMMO_PER_MAN * s_pos.size()
+	if cartridges < full and _enemy_d > 500.0 and battle.sim_time - last_fire_time > 15.0 and can_resupply():
+		cartridges = minf(full, cartridges + full / AMMO_REFILL_T * dt)
+		if cartridges > full * 0.5:
+			_low_ammo_said = false
+	if team == 0 and not _low_ammo_said and cartridges < full * 0.15:
+		_low_ammo_said = true
+		if cartridges <= 0.0:
+			battle.message("%s is out of ammunition!" % reg_name, self)
+		else:
+			battle.message("%s is running low on ammunition" % reg_name, self)
 
 
 const MEN_MULT := 2   # liczebność piechoty i jazdy względem danych jednostek (front rośnie, szeregi zostają)
@@ -280,6 +325,9 @@ func resupply(dt: float, city: bool, can_pay: bool) -> bool:
 		if s_hp[i] < 100.0:
 			s_hp[i] = minf(100.0, s_hp[i] + heal)
 	morale = minf(100.0, morale + 2.0 * dt)
+	morale_scar = maxf(0.0, morale_scar - 0.5 * dt)
+	if kind == "inf":
+		cartridges = minf(AMMO_PER_MAN * s_pos.size(), cartridges + AMMO_PER_MAN * s_pos.size() / 20.0 * dt)
 	if s_pos.size() >= initial_count:
 		_refill_acc = 0.0
 		return false
@@ -308,6 +356,8 @@ func add_recruit() -> void:
 	s_tgt_idx.append(-1)
 	s_block.append(0.0)
 	s_role.append(0)
+	if kind == "inf":
+		cartridges += AMMO_PER_MAN * 0.5   # rekrut przychodzi z połową ładownicy
 	_rest_key = Vector3(INF, INF, INF)   # szyk się zmienił
 
 
@@ -454,6 +504,34 @@ func order_wedge(on: bool) -> void:
 	_reform()
 
 
+const SKIRMISH_SPACING := 2.4   # tyraliera: odstępy między ludźmi względem zwartego szyku
+
+
+func order_skirmish(on: bool) -> void:
+	## Luźny szyk tyralierski (tylko piechota): dwa rzadkie szeregi, każdy strzela, kiedy załaduje (bez salw),
+	## wróg trafia ich dwa razy rzadziej - ale szarża jazdy rozjeżdża ich bez trudu.
+	if Net.is_client():
+		Net.inst.cmd(["skirmish", net_id, on])
+		return
+	if kind != "inf" or dead or state == State.ROUTING or state == State.MELEE or skirmish == on:
+		return
+	if on and square:
+		order_square(false)
+	skirmish = on
+	if on:
+		_skirm_files = base_files
+		_skirm_spacing = spacing
+		base_files = maxi(2, ceili(s_pos.size() / 2.0))
+		_wide_files = base_files
+		spacing = _skirm_spacing * SKIRMISH_SPACING
+	else:
+		base_files = _skirm_files
+		_wide_files = base_files
+		spacing = _skirm_spacing
+	_rest_key = Vector3(INF, INF, INF)
+	_reform()
+
+
 func order_square(on: bool) -> void:
 	if Net.is_client():
 		Net.inst.cmd(["square", net_id, on])
@@ -461,6 +539,11 @@ func order_square(on: bool) -> void:
 	## Formowanie / rozwiązanie czworoboku (tylko piechota, nie w walce wręcz i nie w ucieczce).
 	if kind != "inf" or dead or state == State.ROUTING or state == State.MELEE or square == on:
 		return
+	if on and skirmish:
+		skirmish = false
+		base_files = _skirm_files
+		_wide_files = base_files
+		spacing = _skirm_spacing
 	square = on
 	_square_ok = false
 	_cohesion = 99.0   # do pierwszego przeliczenia: szyk w rozsypce (ludzie dopiero biegną na miejsca)
@@ -773,6 +856,8 @@ func _staff_to_rear() -> void:
 
 
 func centroid() -> Vector2:
+	if kernel != null:
+		return kernel.centroid(s_pos)   # jedno wywołanie zamiast pętli (minimapa, zanikanie drzew, AI co klatkę)
 	var c := Vector2.ZERO
 	for p in s_pos:
 		c += p
@@ -800,9 +885,101 @@ func final_target() -> Vector2:
 	return waypoints.back() if not waypoints.is_empty() else move_target
 
 
-func order_move(pos: Vector2, f: float, files := -1, cap := -1.0) -> void:
+# ------------------------------------------------------------------ wygładzanie tras (łuki jak w szkicu sztabowym)
+
+static func _cr_point(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
+	## Centripetalny Catmull-Rom (Barry-Goldman): krzywa przez p1..p2 bez pętli i przestrzeleń przy ostrych zakrętach.
+	var t1 := maxf(pow(p0.distance_to(p1), 0.5), 0.01)
+	var t2 := t1 + maxf(pow(p1.distance_to(p2), 0.5), 0.01)
+	var t3 := t2 + maxf(pow(p2.distance_to(p3), 0.5), 0.01)
+	var u := lerpf(t1, t2, t)
+	var a1 := p0 * ((t1 - u) / t1) + p1 * (u / t1)
+	var a2 := p1 * ((t2 - u) / (t2 - t1)) + p2 * ((u - t1) / (t2 - t1))
+	var a3 := p2 * ((t3 - u) / (t3 - t2)) + p3 * ((u - t2) / (t3 - t2))
+	var b1 := a1 * ((t2 - u) / t2) + a2 * (u / t2)
+	var b2 := a2 * ((t3 - u) / (t3 - t1)) + a3 * ((u - t1) / (t3 - t1))
+	return b1 * ((t2 - u) / (t2 - t1)) + b2 * ((u - t1) / (t2 - t1))
+
+
+static func spline(ctrl: PackedVector2Array, seg_len: float, lead := Vector2.INF) -> PackedVector2Array:
+	## Gęsta, gładka linia przez wszystkie punkty `ctrl` (co ok. `seg_len`). `lead` = punkt "przed" pierwszym:
+	## ustawia kierunek, w którym krzywa wychodzi z ctrl[0] (np. front oddziału).
+	var n := ctrl.size()
+	var out := PackedVector2Array()
+	if n < 3 and lead == Vector2.INF:
+		return ctrl
+	if n < 2:
+		return ctrl
+	out.append(ctrl[0])
+	for i in n - 1:
+		var p1 := ctrl[i]
+		var p2 := ctrl[i + 1]
+		var p0 := ctrl[i - 1] if i > 0 else (lead if lead != Vector2.INF else p1 * 2.0 - p2)
+		var p3 := ctrl[i + 2] if i + 2 < n else p2 * 2.0 - p1
+		var steps := maxi(1, ceili(p1.distance_to(p2) / seg_len))
+		for s in range(1, steps + 1):
+			out.append(_cr_point(p0, p1, p2, p3, float(s) / steps))
+	return out
+
+
+static func resample(line: PackedVector2Array, step: float) -> PackedVector2Array:
+	## Punkty co `step` wzdłuż linii (bez pierwszego), zawsze kończy się dokładnie na ostatnim punkcie.
+	var out := PackedVector2Array()
+	var acc := 0.0
+	for k in range(1, line.size()):
+		var a := line[k - 1]
+		var b := line[k]
+		var seg := a.distance_to(b)
+		while acc + seg >= step and seg > 0.0001:
+			var t := (step - acc) / seg
+			a = a.lerp(b, t)
+			out.append(a)
+			seg = a.distance_to(b)
+			acc = 0.0
+		acc += seg
+	if line.size() > 0:
+		var last := line[line.size() - 1]
+		if out.is_empty() or out[out.size() - 1].distance_to(last) > step * 0.35:
+			out.append(last)
+		else:
+			out[out.size() - 1] = last
+	return out
+
+
+static func smooth_path(start: Vector2, start_dir: Vector2, raw: PackedVector2Array, step := 22.0) -> PackedVector2Array:
+	## Trasa narysowana ręką → płynny łuk od oddziału: drżenie ręki znika, kanciaste załamania stają się zakrętami,
+	## a jeśli gracz zaczął rysować z dala od pułku, oddział dochodzi do początku kreski łagodnym łukiem
+	## (wychodząc w stronę, w którą patrzy), a nie prostą kreską. Zwraca punkty co `step` (bez `start`), ostatni = koniec kreski.
+	if raw.is_empty():
+		return raw
+	var end := raw[raw.size() - 1]
+	var ctrl := PackedVector2Array([start])
+	var last := start
+	for q in raw:
+		if q.distance_to(last) >= 34.0 and q.distance_to(end) >= 26.0:
+			ctrl.append(q)
+			last = q
+	ctrl.append(end)
+	# drżenie ręki: dwa przejścia uśredniania punktów pośrednich (początek i koniec zostają)
+	for _it in 2:
+		var sm := ctrl.duplicate()
+		for k in range(1, ctrl.size() - 1):
+			sm[k] = ctrl[k] * 0.5 + (ctrl[k - 1] + ctrl[k + 1]) * 0.25
+		ctrl = sm
+	# wyjście z oddziału: w stronę frontu, chyba że trasa prowadzi wyraźnie do tyłu (wtedy prosto na nią)
+	var lead := Vector2.INF
+	if ctrl.size() >= 2 and start_dir.length() > 0.01:
+		var to1 := ctrl[1] - start
+		var l := to1.length()
+		if l > 1.0 and start_dir.normalized().dot(to1 / l) > -0.2:
+			lead = start - start_dir.normalized() * minf(l, 160.0) * 0.9
+	return resample(spline(ctrl, 6.0, lead), step)
+
+
+func order_move(pos: Vector2, f: float, files := -1, cap := -1.0, path := PackedVector2Array()) -> void:
+	## path: trasa narysowana przez gracza (łuki, dowolne krzywe) - pułk idzie po niej punkt po punkcie aż do pos.
 	if Net.is_client():
-		Net.inst.cmd(["move", net_id, pos, f, files, cap])
+		Net.inst.cmd(["move", net_id, pos, f, files, cap, path])
 		return
 
 	if state == State.ROUTING or dead:
@@ -838,11 +1015,21 @@ func order_move(pos: Vector2, f: float, files := -1, cap := -1.0) -> void:
 	pos = EdgeFog.clamp_inside(pos, battle.map_size)   # pas przy krawędzi mapy jest niedostępny
 	var tgt := battle.terrain.bank_point(battle.terrain.free_point(pos))
 	var half_w := float((files if files > 0 else base_files) - 1) * spacing * 0.5
-	var r := battle.terrain.crossing_route(center, tgt, half_w, 0, kind != "art")
+	var r := battle.terrain.crossing_route(center, tgt, half_w, 0, false)   # rzekę przechodzi się tylko brodem albo mostem (wszystkie rodzaje wojsk)
 	# Ruch w pełni ręczny: oddział idzie tam, gdzie kazano, w szyku - tak samo po polu i po drodze.
 	march_mode = false
 	_in_column = false
 	waypoints.assign(r["points"])
+	if path.size() >= 2 and not r["bridge"]:
+		# narysowana trasa: wygładzony łuk od miejsca, gdzie pułk stoi, punkty co ok. 22 j., ostatni to cel
+		var pts: Array[Vector2] = []
+		var raw := path.duplicate()
+		raw[raw.size() - 1] = tgt
+		for q in smooth_path(center, forward(), raw, 22.0):
+			if q.distance_to(tgt) >= 18.0 and q.distance_to(center) >= 12.0:
+				pts.append(battle.terrain.free_point(EdgeFog.clamp_inside(q, battle.map_size)))
+		pts.append(tgt)
+		waypoints.assign(pts)
 	if r["bridge"]:
 		if files <= 0:
 			files = base_files if _pending_files <= 0 else _pending_files
@@ -1005,13 +1192,27 @@ func _apply_pending_files() -> void:
 		_pending_files = -1
 
 
-func order_attack(target: Regiment) -> void:
+const ATTACK_AUTO := 0    # AI / stare rozkazy: w zasięgu najpierw ogień, drugi rozkaz - szarża
+const ATTACK_FIRE := 1    # gracz: klik LPM na wroga - podejść na zasięg i strzelać (jazda bez broni palnej szarżuje)
+const ATTACK_CHARGE := 2  # gracz: dwuklik LPM na wroga - od razu atak wręcz (artyleria nie szarżuje, tylko strzela)
+
+
+func order_attack(target: Regiment, how := ATTACK_AUTO) -> void:
 	if Net.is_client():
 		if target != null:
-			Net.inst.cmd(["attack", net_id, target.net_id])
+			Net.inst.cmd(["attack", net_id, target.net_id, how])
 		return
 	if state == State.ROUTING or dead or target == null or target.dead:
 		return
+	if state == State.MELEE and how != ATTACK_AUTO and kind != "art" and not melee_enemies.has(target):
+		# Rozkaz gracza w trakcie walki na INNY pułk: przerywamy obecne zwarcie (obie strony się puszczają)
+		# i strzelamy do nowego celu albo szarżujemy na niego.
+		_break_from.assign(melee_enemies)
+		_break_until = battle.sim_time + 6.0
+		center = centroid()
+		state = State.MOVING
+		waypoints.clear()
+		move_target = center
 	if kind == "art":
 		# Artyleria nie szarżuje. Cel już w zasięgu → bateria tylko obraca się frontem i ostrzeliwuje go;
 		# poza zasięgiem → podjeżdża tylko na skraj zasięgu (nie pod nos wroga).
@@ -1030,7 +1231,7 @@ func order_attack(target: Regiment) -> void:
 		order_move(target.center - dir * fire_range * 0.92, dir.angle())
 		focus_target = target
 		return
-	if kind == "inf" and fire_mode == FIRE_SHOOT and state != State.MELEE:
+	if kind == "inf" and how != ATTACK_CHARGE and (fire_mode == FIRE_SHOOT or how == ATTACK_FIRE) and state != State.MELEE:
 		# tryb "tylko ogień": pułk podchodzi na zasięg, staje frontem do celu i strzela - bez szarży
 		focus_target = target
 		_shout_fire = Battle.nation(team) == 0
@@ -1049,7 +1250,7 @@ func order_attack(target: Regiment) -> void:
 		return
 	# Wróg już związany walką wręcz: nie ma do czego strzelać (trafialibyśmy swoich) - rozkaz ataku to od razu
 	# szarża na bagnety, żeby drugi i trzeci pułk dołączały do starcia jednym kliknięciem.
-	if kind == "inf" and fire_mode != FIRE_MELEE and focus_target != target and state != State.MELEE and target.state != State.MELEE 			and center.distance_to(target.center) <= fire_range + target.formation_width() * 0.5:
+	if kind == "inf" and how == ATTACK_AUTO and fire_mode != FIRE_MELEE and focus_target != target and state != State.MELEE and target.state != State.MELEE 			and center.distance_to(target.center) <= fire_range + target.formation_width() * 0.5:
 		# wróg w zasięgu: pierwszy rozkaz = "ognia do nich!" (stoi i strzela), drugi = szarża na bagnety
 		focus_target = target
 		_shout_fire = Battle.nation(team) == 0
@@ -1068,7 +1269,7 @@ func order_attack(target: Regiment) -> void:
 	fire_target = null
 	speed_cap = -1.0
 	# Szarża przez rzekę: najpierw na przeprawę (wszystkie punkty trasy oprócz ostatniego = sam wróg).
-	var r := battle.terrain.crossing_route(center, target.center, formation_width() * 0.5, 0, kind != "art")
+	var r := battle.terrain.crossing_route(center, target.center, formation_width() * 0.5, 0, false)
 	var pts: Array = r["points"]
 	pts.pop_back()
 	waypoints.assign(pts)
@@ -1375,6 +1576,7 @@ func simulate(dt: float) -> void:
 		if Battle.PROF:
 			Battle.pf("r_charge", t0)
 	_update_morale(dt)
+	_update_ammo(dt)
 	_update_stamina(dt)
 
 
@@ -1405,6 +1607,10 @@ func _update_stamina(dt: float) -> void:
 			d = -1.6
 		State.ROUTING:
 			d = -1.5
+	if d > 0.0 and is_blown():
+		d *= 0.4   # zdyszane konie dochodzą do siebie powoli
+	if d < 0.0:
+		d *= float(Battle.UNIT_TYPES[unit_key].get("fatigue", 1.0))   # odporni na zmęczenie (np. grenadierzy)
 	stamina = clampf(stamina + d * dt, 0.0, 100.0)
 
 
@@ -1424,6 +1630,15 @@ func _die() -> void:
 
 func _remove_dead() -> void:
 	# Martwego żołnierza zastępuje ten zza jego pleców - "zamykanie szeregów".
+	# Szybki test, czy w ogóle ktoś padł (zwykle nie): w C++ albo sortowaniem kopii zamiast pętli GDScript.
+	if kernel != null:
+		if not kernel.has_dead(s_hp):
+			return
+	elif not s_hp.is_empty():
+		var hs := s_hp.duplicate()
+		hs.sort()
+		if hs[0] > 0.0:
+			return
 	var removed := false
 	var files0 := files_for(s_pos.size())
 	var i := s_pos.size() - 1
@@ -1524,6 +1739,8 @@ func _disengage_pace() -> float:
 
 func _contact_count(e: Regiment, limit_sq: float, enough: int) -> int:
 	## Ilu naszych żołnierzy stoi w zasięgu ciosu od kogoś z pułku e (liczenie przerwane po `enough`).
+	if kernel != null:
+		return kernel.contact_count(s_pos, s_hp, e.s_pos, limit_sq, enough)
 	var c := 0
 	for a in s_pos.size():
 		if s_hp[a] <= 0.0:
@@ -1539,9 +1756,11 @@ func _contact_count(e: Regiment, limit_sq: float, enough: int) -> int:
 
 
 func _min_soldier_dist_sq(e: Regiment, limit_sq: float) -> float:
-	var best := INF
 	var n := s_pos.size()
 	var step := 1 if n < 30 else 2
+	if kernel != null:
+		return kernel.min_dist_sq(s_pos, e.s_pos, limit_sq, step)
+	var best := INF
 	for a in range(0, n, step):
 		var p := s_pos[a]
 		for q in e.s_pos:
@@ -1558,6 +1777,20 @@ func _nearest_enemy() -> Regiment:
 	var bd := INF
 	for e in battle.regiments:
 		if e.team == team or e.dead:
+			continue
+		var d := center.distance_squared_to(e.center)
+		if d < bd:
+			bd = d
+			best = e
+	return best
+
+
+func _nearest_enemy_fighting() -> Regiment:
+	## Najbliższy wróg, który jeszcze walczy (uciekający nikomu nie zagraża).
+	var best: Regiment = null
+	var bd := INF
+	for e in battle.regiments:
+		if e.team == team or e.dead or e.state == State.ROUTING:
 			continue
 		var d := center.distance_squared_to(e.center)
 		if d < bd:
@@ -1583,6 +1816,10 @@ func _think() -> void:
 			continue
 		if now < e._disengage_until and e.kind != "art" and not (kind == "cav" and attack_target == e):
 			continue   # wróg wycofuje się na rozkaz - nie gonimy go zwarciem (chyba że jazda szarżuje właśnie na niego)
+		if now < _break_until and attack_target != e and _break_from.has(e):
+			continue   # przerwaliśmy z nim walkę na rozkaz - idziemy na inny cel
+		if now < e._break_until and e._break_from.has(self) and not (kind == "cav" and attack_target == e):
+			continue   # on przerwał walkę z nami na rozkaz - puszczamy go
 		var their_r := e.formation_width() * 0.5 + e.formation_depth() + 20.0
 		if anchor().distance_to(e.anchor()) > my_r + their_r + 20.0:
 			continue
@@ -1602,18 +1839,36 @@ func _think() -> void:
 
 	_update_surround()
 	_update_support()
+	var ne := _nearest_enemy_fighting()
+	_enemy_d = INF if ne == null else ne.distance_to_soldiers(center)
 
 	if state == State.ROUTING:
 		_update_flee()
 		return
 
-	if not melee_enemies.is_empty() and now >= _disengage_until:
+	# Pościg na rozkaz: jazda szarżuje na uciekający pułk i walczy tylko z uciekającymi - nie staje w zwarciu,
+	# tylko dalej pędzi za nimi i tratuje kolejnych (straty zadają konie przy kontakcie w szarży).
+	var hunting := kind == "cav" and attack_target != null and not attack_target.dead 		and attack_target.state == State.ROUTING and attack_target.team != team
+	if hunting:
+		for e in melee_enemies:
+			if e.state != State.ROUTING:
+				hunting = false
+				break
+	if hunting and state != State.CHARGING:
+		state = State.CHARGING
+		_charge_contact_t = -1.0
+		waypoints.clear()
+	if hunting and _charge_contact_t >= 0.0 and now - _charge_contact_t >= CHARGE_THROUGH_T:
+		_charge_contact_t = -1.0   # nowy najazd na uciekających
+	if not melee_enemies.is_empty() and now >= _disengage_until and not hunting:
 		if state == State.CHARGING and kind == "cav" and not _old_charge:
 			# Jazda nie staje w miejscu, gdy pierwszy koń dotknie wroga: blok jeszcze przez chwilę pędzi naprzód,
 			# każdy jeździec uderza osobno (_charge_contacts). Zwarcie dopiero, gdy konie stracą rozpęd.
 			if _charge_contact_t < 0.0:
 				_charge_contact_t = now
 				_charge_impact(true)   # morale i bezład u wroga od samego uderzenia; straty liczą konie osobno
+				if not is_blown():
+					_blown_until = now + BLOWN_TIME   # po uderzeniu konie są zdyszane, szyk rozsypany
 			if now - _charge_contact_t < CHARGE_THROUGH_T and _momentum > CHARGE_MIN_MOMENTUM:
 				return
 		# punkt nacisku: najbliższy wrogi żołnierz względem środka naszego frontu
@@ -1708,10 +1963,28 @@ func braced_against(from: Vector2) -> bool:
 	if square:
 		# czworobok: bagnety z każdej strony - ale dopiero, gdy naprawdę stoi; formowany w ostatniej chwili
 		# to tłum biegnący na miejsca, a nie mur bagnetów
-		return morale >= 30.0 and square_ready() >= 0.6
+		return morale >= 30.0 and square_ready() >= 0.6 and s_pos.size() >= SQUARE_MIN_MEN
 	if morale < 55.0:
 		return false
 	return hit_dir_mult(from) < 1.2
+
+
+const SQUARE_MIN_MEN := 16     # poniżej tylu ludzi "czworobok" to garstka - jazda ją po prostu rozjeżdża
+const SQUARE_FULL_MEN := 48    # od tylu ludzi czworobok ma pełną siłę
+
+
+func square_strength() -> float:
+	## 0..1: na ile czworobok jest murem bagnetów - zależy od liczby ludzi (mały ma dziury i krótkie boki)
+	## i od tego, ilu naraz go szarżuje (każdy kolejny pułk jazdy z innej strony zabiera część obrońców).
+	if not square:
+		return 0.0
+	var n := float(s_pos.size())
+	var by_men := clampf((n - SQUARE_MIN_MEN) / float(SQUARE_FULL_MEN - SQUARE_MIN_MEN), 0.0, 1.0)
+	var chargers := 0
+	for e in battle.regiments:
+		if e.team != team and not e.dead and e.kind == "cav" and (e.attack_target == self or e.melee_enemies.has(self)) 				and (e.state == State.CHARGING or e.state == State.MELEE):
+			chargers += 1
+	return by_men * (1.0 if chargers <= 1 else (0.75 if chargers == 2 else 0.55))
 
 
 func square_ready() -> float:
@@ -1734,8 +2007,17 @@ func rank_count() -> int:
 
 
 func _pursues(e: Regiment) -> bool:
-	## Piechota nie goni uciekających; kawaleria ściga ich tylko przez chwilę.
-	return kind == "cav" and battle.sim_time - e._rout_since < 8.0
+	## Piechota nie goni uciekających. Kawaleria sama ściga ich tylko przez chwilę, ale na wyraźny rozkaz
+	## (szarża na uciekający pułk) goni go i wykańcza tak długo, jak gracz każe.
+	return kind == "cav" and (battle.sim_time - e._rout_since < 8.0 or attack_target == e)
+
+
+const BLOWN_TIME := 25.0
+
+
+func is_blown() -> bool:
+	## Jazda po szarży: zdyszane konie słabiej uderzają i wolniej odpoczywają.
+	return kind == "cav" and battle.sim_time < _blown_until
 
 
 func _charge_impact(morale_only := false) -> void:
@@ -1746,7 +2028,9 @@ func _charge_impact(morale_only := false) -> void:
 		if kind == "cav":
 			# zmęczone konie nie mają rozpędu - szarża z wyczerpania traci połowę siły
 			var power := float(Battle.UNIT_TYPES[unit_key].get("charge", 1.6 if base_key == "lancers" else 1.0)) * dm \
-				* lerpf(0.45, 1.0, stamina_f()) * (1.2 if wedge else 1.0)
+				* lerpf(0.45, 1.0, stamina_f()) * (1.2 if wedge else 1.0) * (0.5 if is_blown() else 1.0)
+			if e.kind == "inf" and e.rank_count() >= 6 and not e.square and e.state != State.MOVING:
+				power *= 0.8   # głęboka kolumna stojąca w miejscu - jeźdźcy grzęzną w masie ludzi
 			# Cienka linia (1-2 szeregi) nie zatrzyma koni: jazda przebija ją na wylot. Okrążony pułk nie ma
 			# jak zewrzeć szeregów w każdą stronę naraz - szarża wchodzi w niego prawie jak w nieprzygotowany.
 			var ranks := e.rank_count()
@@ -1759,13 +2043,16 @@ func _charge_impact(morale_only := false) -> void:
 			# rozbicie szyku: szarża, której piechota nie miała czym przyjąć (z boku, z tyłu, w marszu, w trakcie
 			# formowania czworoboku, cienka linia, okrążenie), rozrywa szeregi - więcej ofiar i chwila bezładu
 			var shock := open if braced else 1.0
+			if braced and not e.square:
+				shock = maxf(shock, 0.25)   # linia przyjmuje szarżę frontem, szeregi się mieszają, ale nie pękają
 			if e.kind == "cav":
 				shock = 0.0   # jazda z jazdą: zwykłe starcie
 			if braced:
 				# Zwarta piechota od frontu: konie nie wchodzą na bagnety - szarża słabnie, jeźdźcy padają.
-				var hold := 0.2 if e.square else (0.4 if ranks >= 4 else 0.5)
+				var sqs := e.square_strength()
+				var hold := lerpf(0.75, 0.2, sqs) if e.square else (0.7 if ranks >= 4 else 0.8)
 				power *= lerpf(hold, 1.0, open)
-				morale -= (18.0 if e.square else 12.0) / discipline * (1.0 - open)
+				morale -= (lerpf(4.0, 18.0, sqs) if e.square else 4.0) / discipline * (1.0 - open)
 				var lost := int(randf_range(1.0, 3.0) * float(e.alive_count()) / maxf(1.0, e.initial_count) * 2.0 * (1.0 - open))
 				if morale_only:
 					lost = 0   # konie, które wpadną na bagnety, giną pojedynczo w _charge_contacts
@@ -1796,10 +2083,19 @@ func _charge_impact(morale_only := false) -> void:
 					var j := randi() % e.s_pos.size()
 					if e.s_pos[j].distance_to(center) < near:
 						# w rozbity szyk konie wpadają pełnym pędem - stratowany rzadko wstaje
-						e.damage(j, randf_range(60.0, 130.0) + 40.0 * shock)
+						e.damage(j, randf_range(60.0, 130.0) + 40.0 * shock, self)
 						break
 		else:
-			e.morale -= 6.5 * dm * discipline / e.discipline * lerpf(0.5, 1.0, stamina_f())
+			var col_k := 1.25 if rank_count() >= 6 else 1.0   # kolumna szturmowa: masa i bęben dodają impetu
+			e.morale -= 6.5 * dm * discipline / e.discipline * lerpf(0.5, 1.0, stamina_f()) * col_k
+			# Test ducha przed starciem na bagnety: zwykle jedna strona ustępuje, zanim dojdzie do kłucia.
+			if e.kind == "inf" and e.state != State.ROUTING and e.state != State.MELEE:
+				var mine := morale * discipline * lerpf(0.6, 1.0, stamina_f()) * col_k * dm
+				var theirs := e.morale * e.discipline * lerpf(0.6, 1.0, e.stamina_f()) * (1.15 if e.braced_against(center) else 0.9)
+				if mine > theirs * 1.35:
+					e.morale -= 15.0 / e.discipline   # obrońcy nie wytrzymują widoku bagnetów
+				elif theirs > mine * 1.5:
+					morale -= 12.0 / discipline     # atak załamuje się pod spokojnym frontem
 
 
 func _charge_contacts() -> void:
@@ -1819,7 +2115,7 @@ func _charge_contacts() -> void:
 	if foes.is_empty():
 		return
 	var base_power := float(Battle.UNIT_TYPES[unit_key].get("charge", 1.6 if base_key == "lancers" else 1.0)) \
-		* lerpf(0.55, 1.0, stamina_f()) * (1.2 if wedge else 1.0)
+		* lerpf(0.55, 1.0, stamina_f()) * (1.2 if wedge else 1.0) * (0.5 if is_blown() else 1.0)
 	var now := battle.sim_time
 	var hits := 0
 	# tylko wrodzy żołnierze w zasięgu naszego pułku (zwykle pierwsze szeregi), nie cały pułk wroga
@@ -1870,30 +2166,42 @@ func _charge_contacts() -> void:
 			res = 0.1
 		elif e.braced_against(p):
 			braced = true
-			res = 0.88 if e.square else (0.75 if e.rank_count() >= 4 else 0.62)
+			# tylko pełny czworobok jest murem bagnetów (garstka ludzi nim nie jest); linia, nawet frontem, ugina się
+			res = lerpf(0.4, 0.9, e.square_strength()) if e.square else (0.58 if e.rank_count() >= 4 else 0.5)
+			if e.skirmish:
+				res = 0.05   # tyraliera w rozsypce nie ma czym przyjąć szarży
 		if now < e._disorder_until:
 			res *= 0.55
-		# tratowany/cięty: szansa i siła rosną z prędkością konia
-		if randf() < clampf(0.72 * energy * (1.0 - res * 0.8), 0.04, 0.9):
-			e.damage(j, randf_range(55.0, 120.0) * (0.6 + 0.5 * sp))
+		var fleeing := e.state == State.ROUTING
+		if fleeing:
+			res = 0.0   # uciekający odwrócony plecami: nie broni się, jeździec tnie z góry
+		# tratowany/cięty: szansa i siła rosną z prędkością konia (uciekających dogania się wolniej, ale są bezbronni)
+		# linia przyjmująca szarżę frontem traci mniej ludzi niż zaskoczona z boku czy w marszu
+		var line_front := 0.6 if braced and not e.square else 1.0
+		if braced and e.square:
+			line_front = lerpf(1.0, 0.4, e.square_strength())   # konie nie wchodzą na mur bagnetów
+		if randf() < clampf(0.72 * energy * (1.0 - res * 0.8) * (1.7 if fleeing else 1.0) * line_front, 0.35 if fleeing else 0.04, 0.9):
+			e.damage(j, randf_range(55.0, 120.0) * (0.6 + 0.5 * sp), self)
 		e.morale -= 0.4 * energy * (1.0 - res * 0.5) / e.discipline
 		# jeździec też ryzykuje: koń wpadający na bagnety, zderzenie z innym koniem
 		var back := 0.0
 		if braced:
-			back = 0.45 * res * (0.5 + 0.5 * sp)
+			back = maxf(0.45 * res, 0.17) * (0.5 + 0.5 * sp)   # bagnety od frontu zawsze kosztują kilku jeźdźców
 		elif e.kind == "cav":
 			back = 0.22 * res * (0.5 + 0.5 * sp)
 		if randf() < back:
 			damage(i, randf_range(50.0, 120.0))
 		# przebicie: rozpędzony koń przechodzi przez szereg, wolny albo na zwartych bagnetach grzęźnie
 		var through_p := clampf(1.15 * sp * base_power * (1.0 - res), 0.0, 0.9)
+		if braced and e.square:
+			through_p = minf(through_p, lerpf(0.3, 0.05, e.square_strength()))   # pełny czworobok przebija się tylko cudem
 		var rel := e.s_pos[j] - p
 		var side := signf(rel.cross(dir))
 		if side == 0.0:
 			side = 1.0 if randf() < 0.5 else -1.0
 		if randf() < through_p:
 			e.s_pos[j] += dir.orthogonal() * -side * randf_range(6.0, 11.0) + dir * randf_range(1.5, 5.0)   # odepchnięty na bok
-			s_vel[i] *= randf_range(0.6, 0.85)
+			s_vel[i] *= randf_range(0.86, 0.96)   # przebił się: traci tylko trochę pędu i jedzie dalej przez szyk
 			s_cool[i] = 0.25   # krótka chwila, zanim ten sam koń znów uderzy
 		else:
 			e.s_pos[j] += dir * randf_range(1.0, 4.0) * sp   # szereg się ugina, ale trzyma
@@ -2118,7 +2426,7 @@ func _move(dt: float) -> void:
 					set_facing(move_facing)
 		State.CHARGING when kind == "cav" and _charge_contact_t >= 0.0:
 			# przejazd szarży: blok pędzi dalej prosto przed siebie, tym wolniej, im więcej koni ugrzęzło w szeregu wroga
-			var spd := run_speed * lerpf(0.6, 1.0, stamina / 100.0) * clampf(_momentum, 0.0, 1.0)
+			var spd := run_speed * lerpf(0.6, 1.0, stamina / 100.0) * lerpf(0.5, 1.0, clampf(_momentum, 0.0, 1.0))   # blok prze naprzód, nawet gdy część koni ugrzęzła
 			center += forward() * spd * tmult * dt
 			move_facing = facing
 		State.CHARGING:
@@ -2213,6 +2521,8 @@ func _update_soldiers(dt: float) -> void:
 	var n := s_pos.size()
 	var files := files_for(n)
 	var fire_slots := files if kind == "inf" else gun_count()   # piechota: ogień szeregami - strzela pierwszy szereg
+	if skirmish:
+		fire_slots = n   # tyralierzy w rozsypce: strzela każdy
 	var in_melee := state == State.MELEE
 	_mt_ready = false   # kandydaci do walki wręcz liczeni raz na przebieg, przy pierwszej potrzebie
 	var routing := state == State.ROUTING
@@ -2226,6 +2536,8 @@ func _update_soldiers(dt: float) -> void:
 	var rout_speed := run_speed * 1.05
 	# Maks. prędkość dochodzenia do miejsca w szyku (spokojny krok, przy szarży szybciej).
 	var catch_up := walk_speed * move_mult() * (0.6 if state == State.CHARGING else (1.6 if state == State.MOVING else 1.25))
+	if square and not _square_ok and not officer_alive:
+		catch_up *= 0.65   # bez oficera nikt nie wykrzykuje komend - czworobok formuje się w zamieszaniu
 	if battle.sim_time < _disengage_until:
 		catch_up = maxf(catch_up, run_speed * _disengage_pace())
 	var column := _in_column and state == State.MOVING
@@ -2254,7 +2566,7 @@ func _update_soldiers(dt: float) -> void:
 	var through := kind == "cav" and state == State.CHARGING and _charge_contact_t >= 0.0   # przejazd szarży
 	var disengaging := battle.sim_time < _disengage_until and state == State.MOVING
 	var cav_rest := _cav_settle(dt, n)
-	if kernel != null and not is_art and not cav_rest:
+	if kernel != null and not is_art:   # stojąca jazda (cav_rest) też w C++: miejsca i kierunki z _cav_settle
 		_update_soldiers_native(dt, n, fire_slots, in_melee, routing, retarget, catch_up, column, col_slots, base_vel,
 			nfiles, reg_block_still, through, disengaging)
 		return
@@ -2386,6 +2698,10 @@ func _update_soldiers(dt: float) -> void:
 			# Równanie szeregu: koń tuż przy swoim miejscu dochodzi do niego krokiem (także w bok i w tył),
 			# a łeb trzyma w stronę frontu. Bez tego jeździec krążyłby wokół miejsca, w które nie umie skręcić.
 			var dress := desired.limit_length(HORSE_DRESS_SPEED)
+			var hd := Vector2.from_angle(heading)
+			var fw_sp := dress.dot(hd)
+			var along := hd * maxf(fw_sp, -HORSE_DRESS_SPEED * HORSE_SIDESTEP)   # cofa się tylko powoli, nie biegnie tyłem
+			dress = along + (dress - hd * fw_sp).limit_length(HORSE_DRESS_SPEED * HORSE_SIDESTEP)   # bokiem tylko krótki ustęp
 			if dist < 0.8:
 				dress = Vector2.ZERO   # już na miejscu: stoi, nie drepcze
 			v = s_vel[i].move_toward(dress, accel * dt)
@@ -2511,7 +2827,7 @@ func _melee_strike(i: int, er: Regiment, ei: int) -> void:
 	elif kind == "art":
 		chance *= 0.45
 	if randf() < chance:
-		er.damage(ei, randf_range(30.0, 60.0))
+		er.damage(ei, randf_range(30.0, 60.0), self)
 		er.morale -= (dm - 1.0) * 0.6 / er.discipline
 		battle.effects.add_spark((p + ep) * 0.5)
 	elif randf() < 0.3:
@@ -2531,6 +2847,9 @@ func _update_soldiers_native(dt: float, n: int, fire_slots: int, in_melee: bool,
 		slots.resize(n)
 		for i in n:
 			slots[i] = col_slots[i] + (rgt * s_jit[i].x - fwd * s_jit[i].y) * 0.4
+	elif kind == "cav" and not _cav_key.is_empty() and _cav_slots.size() == n and _cav_aims.size() == n:
+		slots = _cav_slots   # stojąca jazda (_cav_settle): każdy koń ma własne miejsce i kierunek
+		slot_aims = _cav_aims
 	elif square or wedge:
 		slots.resize(n)
 		for i in n:
@@ -2539,38 +2858,35 @@ func _update_soldiers_native(dt: float, n: int, fire_slots: int, in_melee: bool,
 			slot_aims.resize(n)
 			for i in n:
 				slot_aims[i] = square_dir(i, n)
-	var prm := {"dt": dt, "cav": kind == "cav", "inf": kind == "inf", "routing": routing, "in_melee": in_melee,
-		"charging": state == State.CHARGING, "moving": state == State.MOVING, "idle": state == State.IDLE,
-		"retarget": retarget, "through": through, "disengaging": disengaging,
-		"disengage_on": battle.sim_time < _disengage_until, "direct": _direct and state == State.MOVING,
-		"square": square, "center": center, "facing": facing, "spacing": spacing, "rank_spacing": rank_spacing,
-		"jitter_scale": jitter_scale, "nfiles": nfiles, "run_speed": run_speed, "rout_speed": run_speed * 1.05,
-		"walk_direct": walk_speed * move_mult() * lerpf(0.85, 1.0, stamina / 100.0),
-		"disengage_speed": run_speed * _disengage_pace(), "catch_up": catch_up, "base_vel": base_vel,
-		"reg_vel": reg_vel, "reg_block_still": reg_block_still, "flee_dir": flee_dir, "mt": _mt,
-		"slots": slots, "slot_aims": slot_aims, "has_fire_target": fire_target != null,
-		"fire_target_center": fire_target.center if fire_target != null else Vector2.ZERO, "fire_slots": fire_slots}
-	var ev: Dictionary = kernel.update(self, prm)
-	for i in ev["fire"]:
+	# Parametry jako płaska tablica (kolejność = enum U_* w native/src/soldier_kernel.cpp) - bez słownika na każdy krok.
+	# Ciosy wręcz kernel wykonuje sam przez _melee_strike (od razu, jak wersja GDScript).
+	var ftc := fire_target.center if fire_target != null else Vector2.ZERO
+	var bf := 1.0 if battle.sim_time < _disengage_until else 0.0
+	var prm := PackedFloat32Array([dt, float(kind == "cav"), float(kind == "inf"), float(routing), float(in_melee),
+		float(state == State.CHARGING), float(state == State.MOVING), float(state == State.IDLE),
+		float(retarget), float(through), float(disengaging), bf, float(_direct and state == State.MOVING),
+		float(square), center.x, center.y, facing, spacing, rank_spacing,
+		jitter_scale, float(nfiles), run_speed, run_speed * 1.05,
+		walk_speed * move_mult() * lerpf(0.85, 1.0, stamina / 100.0),
+		run_speed * _disengage_pace(), catch_up, base_vel.x, base_vel.y,
+		reg_vel.x, reg_vel.y, float(reg_block_still), flee_dir.x, flee_dir.y,
+		float(fire_target != null), ftc.x, ftc.y, float(fire_slots), float(not slot_aims.is_empty())])
+	var ev: Array = kernel.update(self, prm, _mt, slots, slot_aims)
+	for i in ev[0]:
 		if s_hp[i] > 0.0 and _may_fire(i):
 			_fire(i)
-	var si: PackedInt32Array = ev["strike_i"]
-	var sr: Array = ev["strike_reg"]
-	var sj: PackedInt32Array = ev["strike_j"]
-	for k in si.size():
-		_melee_strike(si[k], sr[k], sj[k])
-	for i in ev["drown"]:
+	for i in ev[1]:
 		if s_hp[i] > 0.0:
 			s_hp[i] = 0.0
 			morale -= 1.0
 			battle.stats["losses"][team] += 1
 			battle.stats["drowned"][team] += 1
 			battle.effects.add_splash(s_pos[i])
-	_momentum = float(ev["momentum"])
-	in_water_ratio = float(ev["wet"]) / maxf(1.0, n)
-	_blocked_n = int(ev["blocked"])
+	_momentum = float(ev[5])
+	in_water_ratio = float(ev[4]) / maxf(1.0, n)
+	_blocked_n = int(ev[3])
 	if not in_melee and not routing:
-		_cohesion = float(ev["cohesion_sum"]) / maxf(1.0, n)
+		_cohesion = float(ev[2]) / maxf(1.0, n)
 		if square and _cohesion < SQUARE_READY_COH:
 			_square_ok = true
 	if in_melee or routing or (kind == "cav" and (state != State.IDLE or _cohesion > 2.0)):
@@ -2605,7 +2921,8 @@ func _human_turn(i: int, heading: float, want: float, rate: float, dt: float, ca
 	return rotate_toward(heading, want, rate * pace * clampf(diff / 0.55, 0.3, 1.0))
 
 
-const CAV_FUSS_TIME := 3.0   # tyle sekund koń równa do swojego miejsca w szeregu; potem zostaje tam, gdzie stoi
+const CAV_FUSS_TIME := 9.0   # tyle sekund koń równa do swojego miejsca w szeregu; potem zostaje tam, gdzie stoi
+var _cav_reassign_t := 0.0
 var _cav_fuss := PackedFloat32Array()
 var _cav_slots := PackedVector2Array()
 var _cav_aims := PackedFloat32Array()
@@ -2620,16 +2937,32 @@ func _cav_settle(dt: float, n: int) -> bool:
 		_cav_key = []
 		return false
 	var key := [center, facing, n, wedge, files_for(n)]
+	_cav_reassign_t -= dt
 	if key != _cav_key:
 		_cav_key = key
 		_cav_fuss.resize(n)
 		_cav_fuss.fill(0.0)
 		_cav_slots.resize(n)
 		_cav_aims.resize(n)
+		_cav_reassign(n)
+		_cav_reassign_t = 0.6
+	elif _cav_reassign_t <= 0.0:
+		_cav_reassign_t = 0.6
+		if _cav_reassign(n):
+			_cav_fuss.fill(0.0)   # ktoś dostał bliższe miejsce - wszyscy mają czas od nowa
 	var near := spacing * 2.5
+	var nf := files_for(n)
+	if kernel != null:
+		var ws := PackedVector2Array()
+		if wedge:
+			ws.resize(n)
+			for i in n:
+				ws[i] = slot_pos(i, n)
+		kernel.cav_settle(self, PackedFloat32Array([dt, near, center.x, center.y, facing, spacing, rank_spacing,
+			jitter_scale, float(nf), float(wedge), CAV_FUSS_TIME]), ws)
+		return true
 	var fwd := forward()
 	var rgt := Vector2(-fwd.y, fwd.x)
-	var nf := files_for(n)
 	for i in n:
 		var limit := CAV_FUSS_TIME + (s_jit[i].x + 1.0) * 0.8
 		if _cav_fuss[i] >= limit:
@@ -2649,7 +2982,74 @@ func _cav_settle(dt: float, n: int) -> bool:
 	return true
 
 
+func _cav_reassign(n: int) -> bool:
+	## Konie zamieniają się miejscami docelowymi tak, żeby nikt nie przeciskał się przez szereg do środka:
+	## przypisanie z najmniejszą sumą kwadratów odległości nie ma krzyżujących się tras, więc koń z brzegu
+	## zajmuje miejsce z brzegu, a środek wypełniają ci, którzy już są w środku. Sztab i polegli zostają na swoich.
+	if s_role.size() != n:
+		return false
+	var fwd := forward()
+	var rgt := Vector2(-fwd.y, fwd.x)
+	var nf := files_for(n)
+	var base := PackedVector2Array()
+	base.resize(n)
+	for i in n:
+		base[i] = _wedge_slot(i, n) if wedge else center + rgt * (file_x(i % nf, nf) * spacing) - fwd * (float(i / nf) * rank_spacing)
+	var free := PackedInt32Array()
+	for i in n:
+		if s_hp[i] > 0.0 and s_role[i] == 0:
+			free.append(i)
+	var any := false
+	for _pass in 8:
+		var changed := false
+		for x in free.size():
+			var a := free[x]
+			for y in range(x + 1, free.size()):
+				var b := free[y]
+				var cur := s_pos[a].distance_squared_to(base[a]) + s_pos[b].distance_squared_to(base[b])
+				var alt := s_pos[a].distance_squared_to(base[b]) + s_pos[b].distance_squared_to(base[a])
+				if alt < cur - 4.0:
+					_swap_soldiers(a, b)
+					changed = true
+		any = any or changed
+		if not changed:
+			break
+	return any
+
+
+var _sq_aims := PackedFloat32Array()   # kierunki twarzy w czworoboku (pamięć dla stojącego szyku)
+var _sq_aims_key := Vector2(-1.0, INF)
+
+
+func _update_resting_native(dt: float, n: int, fire_slots: int) -> void:
+	## Stojący szyk w C++ (SoldierKernel.rest): celowanie, ładowanie, zwrot; tu tylko strzały (warunki _may_fire
+	## liczy kernel z tych samych danych, a strzał i tak sprawdza je jeszcze raz).
+	var aims := PackedFloat32Array()
+	if square:
+		if _sq_aims_key != Vector2(n, facing) or _sq_aims.size() != n:
+			_sq_aims_key = Vector2(n, facing)
+			_sq_aims.resize(n)
+			for i in n:
+				_sq_aims[i] = square_dir(i, n)
+		aims = _sq_aims
+	elif kind == "cav" and not _cav_key.is_empty() and _cav_aims.size() == n:
+		aims = _cav_aims
+	var now := battle.sim_time
+	var fc := fire_target.center if fire_target != null else Vector2.ZERO
+	var prm := PackedFloat32Array([dt, float(fire_slots), float(fire_target != null), fc.x, fc.y, float(square), facing,
+		float(kind != "cav"), float(kind == "inf"), float(now - _swap_at < RANK_SWAP_TIME),
+		float(now - _idle_since < _make_ready), float(officer_alive and not skirmish), now - _volley_at, VOLLEY_WINDOW,
+		now - _idle_since - _make_ready])
+	var shots: PackedInt32Array = kernel.rest(self, prm, aims)
+	for i in shots:
+		if _may_fire(i):
+			_fire(i)
+
+
 func _update_resting(dt: float, n: int, fire_slots: int, art_ready: bool) -> void:
+	if kernel != null and kind != "art":
+		_update_resting_native(dt, n, fire_slots)
+		return
 	var turn_rate := SOLDIER_TURN * dt
 	var has_target := fire_target != null
 	var cav_keep := kind == "cav" and not _cav_key.is_empty() and _cav_aims.size() == n
@@ -2850,7 +3250,7 @@ func _swap_soldiers(a: int, b: int) -> void:
 func _update_rank_swap() -> void:
 	## Ogień szeregami: strzela tylko pierwszy szereg. Gdy wystrzelił, a drugi ma już nabite, szeregi zamieniają się
 	## miejscami - drugi wychodzi do przodu i daje salwę, pierwszy ładuje z tyłu. I tak na zmianę.
-	if kind != "inf" or square or wedge or state != State.IDLE or fire_target == null:
+	if kind != "inf" or square or wedge or skirmish or state != State.IDLE or fire_target == null:
 		return
 	var now := battle.sim_time
 	if now - _swap_at < RANK_SWAP_TIME + 0.6 or now - _volley_at < VOLLEY_WINDOW + 0.4:
@@ -2878,12 +3278,30 @@ func _update_rank_swap() -> void:
 	_rest_n = -1
 
 
+var _ff_t := -1.0                 # _friend_in_line: krok symulacji, dla którego policzono listę swoich w pobliżu
+var _ff_range := 0.0
+var _ff_regs: Array[Regiment] = []
+
+
 func _friend_in_line(from: Vector2, to: Vector2, dist: float) -> Array:
 	## Najbliższy swój (z innego pułku) stojący na linii strzału: [pułk, indeks żołnierza, odległość] albo [].
 	var dir := (to - from) / maxf(dist, 0.001)
 	var best: Array = []
 	var bd := dist - 8.0
-	for r in battle.regiments:
+	# Swoi, którzy w ogóle mogą stać w korytarzu strzału, liczeni raz na krok symulacji (a nie przy każdym strzale
+	# po wszystkich pułkach): środek dalej niż zasięg + rozmiar obu pułków (+ zapas) nie przetnie żadnej linii ognia.
+	if _ff_t != battle.sim_time or dist > _ff_range:
+		_ff_t = battle.sim_time
+		_ff_range = maxf(fire_range, dist)
+		_ff_regs.clear()
+		var my_r := formation_width() * 0.5 + formation_depth() + 40.0
+		for r in battle.regiments:
+			if r.team != team or r == self:
+				continue
+			var reach := _ff_range + my_r + r.formation_width() * 0.5 + r.formation_depth() + 14.0 + 80.0
+			if r.center.distance_squared_to(center) <= reach * reach:
+				_ff_regs.append(r)
+	for r: Regiment in _ff_regs:
 		if r.team != team or r.dead or r == self:
 			continue
 		var m := r.s_pos.size()
@@ -2948,8 +3366,9 @@ func _may_fire(i: int) -> bool:
 		return false   # zamiana szeregów: nikt nie strzela w biegu
 	if battle.sim_time - _idle_since < _make_ready:
 		return false   # po zatrzymaniu: "ładuj - gotuj broń - cel!" zanim padnie pierwszy strzał
-	if not officer_alive:
-		return battle.sim_time - _idle_since > _make_ready + (s_jit[i].x + 1.0) * 1.2   # bez komendy - rozproszone
+	if not officer_alive or skirmish:
+		# bez komendy (albo w tyralierze) każdy strzela, kiedy załaduje i wybierze cel
+		return battle.sim_time - _idle_since > _make_ready + (s_jit[i].x + 1.0) * 1.2
 	var since := battle.sim_time - _volley_at
 	return since >= (s_jit[i].x + 1.0) * 0.22 and since < VOLLEY_WINDOW + 0.5
 
@@ -3012,6 +3431,11 @@ func _fire(i: int) -> void:
 	if j < 0:
 		s_reload[i] = randf_range(0.3, 0.8)
 		return
+	if cartridges < 1.0:
+		s_reload[i] = randf_range(1.5, 3.0)   # puste ładownice - zostają bagnety
+		return
+	cartridges -= 1.0
+	_smoke = minf(1.0, _smoke + 0.45 / maxf(1.0, files_for(s_pos.size())))
 	s_reload[i] = reload_time * randf_range(0.85, 1.3) / discipline / lerpf(0.75, 1.0, stamina_f())
 	if not officer_alive:
 		s_reload[i] *= randf_range(0.8, 1.5)   # bez komendy każdy ładuje i strzela we własnym rytmie
@@ -3036,13 +3460,20 @@ func _fire(i: int) -> void:
 			return
 	var dm := tgt.hit_dir_mult(from)
 	var chance := lerpf(0.30, 0.05, dist / fire_range) * accuracy * lerpf(1.0, dm, 0.5) * HIT_COMP  # ogień wzdłuż szeregów
+	chance *= lerpf(1.0, 0.7, _smoke)   # po kilku salwach przed frontem wisi dym - strzela się na oślep
+	if tgt.skirmish:
+		chance *= 0.5   # tyralierzy w rozsypce, kryją się za każdym krzakiem
 	if battle.terrain.is_forest(tp):
 		chance *= 0.55
 	elif tgt.kind == "inf" and battle.in_town(tp):
 		chance *= 0.6   # piechota za murami i w domach
 	if tgt.kind == "cav":
-		# koń to duży cel - ale w pełnym galopie szarży trafić trudno, a strzelcom drżą ręce
-		chance *= 0.7 if tgt.state == State.CHARGING else 1.25
+		# koń to duży cel. Szarżę z daleka trudno trafić, ale salwa z bliska w nadjeżdżającą ścianę koni
+		# zwala całe szeregi (tak łamano szarże na stojącą piechotę)
+		if tgt.state == State.CHARGING:
+			chance *= 1.3 if dist < 90.0 else 0.85
+		else:
+			chance *= 1.25
 	if tgt.square:
 		chance *= 1.4   # zbity czworobok - łatwy cel
 	chance *= 1.0 - tgt.armor   # kirasy zatrzymują część kul
@@ -3058,7 +3489,7 @@ func _fire(i: int) -> void:
 	last_fire_time = battle.sim_time
 	tgt.morale -= 0.12 * dm / tgt.discipline
 	if hit:
-		tgt.damage(j, randf_range(60.0, 130.0))
+		tgt.damage(j, randf_range(60.0, 130.0), self)
 
 
 func _fire_cannon(i: int) -> void:
@@ -3098,7 +3529,7 @@ func _fire_cannon(i: int) -> void:
 	var aim_dir := (tp - gun).normalized()
 	var impact := tp + aim_dir.orthogonal() * randfn(0.0, spread) + aim_dir * randfn(0.0, spread * 2.1)
 	var dir := (impact - gun).normalized()
-	battle.spawn_ball(gun + dir * 17.0, impact, team, shell_chance, float(Battle.UNIT_TYPES[unit_key].get("power", 1.0)))
+	battle.spawn_ball(gun + dir * 17.0, impact, team, shell_chance, float(Battle.UNIT_TYPES[unit_key].get("power", 1.0)), self)
 	battle.effects.add_cannon_smoke(gun + dir * 17.0, dir)
 	battle.sfx.cannon(gun)
 	Net.record([9, gun])
@@ -3106,7 +3537,7 @@ func _fire_cannon(i: int) -> void:
 	last_fire_time = battle.sim_time
 
 
-const CANISTER_RANGE := 260.0
+const CANISTER_RANGE := 215.0   # nieco poniżej zasięgu muszkietu: piechota może odpowiedzieć ogniem
 
 
 func _fire_canister(i: int, gun: Vector2, tp: Vector2, dist: float) -> void:
@@ -3116,13 +3547,17 @@ func _fire_canister(i: int, gun: Vector2, tp: Vector2, dist: float) -> void:
 	var cone := 0.16 + dist / CANISTER_RANGE * 0.1
 	var hits := 0
 	var cover := 0.65 if tgt.kind == "inf" and battle.in_town(tgt.center) else 1.0
+	if battle.terrain.is_forest(tgt.center):
+		cover *= 0.6   # pnie i gałęzie zatrzymują większość kulek
+	if tgt.skirmish:
+		cover *= 0.4
 	for j in tgt.s_pos.size():
 		var q := tgt.s_pos[j]
 		var to := q - gun
 		if to.length() > dist + 40.0 or absf(angle_difference(dir.angle(), to.angle())) > cone:
 			continue
 		if randf() < 0.26 * accuracy * lerpf(1.3, 0.7, dist / CANISTER_RANGE) * cover * (1.0 - tgt.armor):
-			tgt.damage(j, randf_range(80.0, 160.0))
+			tgt.damage(j, randf_range(80.0, 160.0), self)
 			hits += 1
 			if hits >= 12:
 				break
@@ -3248,7 +3683,7 @@ func _disband(prisoners: bool) -> void:
 		battle.message(("%s surrendered - %d taken prisoner" if prisoners else "%s has scattered (%d men lost)") % [reg_name, n])
 	elif prisoners:
 		battle.message("%s surrendered to us! %d prisoners" % [reg_name, n])
-	for arr in [s_pos, s_hp, s_reload, s_cool, s_aim, s_vel, s_jit, s_tgt_idx, s_block]:
+	for arr in [s_pos, s_hp, s_reload, s_cool, s_aim, s_vel, s_jit, s_tgt_idx, s_block, s_role]:
 		arr.resize(0)
 	s_tgt_reg.clear()
 	_die()
@@ -3273,29 +3708,57 @@ func _surrender_step(dt: float) -> void:
 	battle.stats["losses"][team] += k
 	battle.stats["prisoners"][1 - team] += k
 	var left := n - k
-	for arr in [s_pos, s_hp, s_reload, s_cool, s_aim, s_vel, s_jit, s_tgt_idx, s_block]:
+	# Sztab stoi z tyłu, więc poddawałby się pierwszy, a pułk dalej "miałby" oficera i chorążego.
+	# Role z odciętego ogona przechodzą na szeregowych, którzy zostają.
+	var free := left - 1
+	for idx in range(left, n):
+		var role := s_role[idx]
+		if role == 0:
+			continue
+		while free >= 0 and s_role[free] != 0:
+			free -= 1
+		if free < 0:
+			if role == ROLE_OFFICER:
+				officer_alive = false
+			break
+		s_role[free] = role
+		free -= 1
+	for arr in [s_pos, s_hp, s_reload, s_cool, s_aim, s_vel, s_jit, s_tgt_idx, s_block, s_role]:
 		arr.resize(left)
 	s_tgt_reg.resize(left)
 	if left == 0:
 		_die()
 
 
-func damage(j: int, dmg: float) -> void:
+func damage(j: int, dmg: float, by: Regiment = null) -> void:
+	## by: pułk, który zadał cios (do statystyk "najskuteczniejsze jednostki" na ekranie końca bitwy)
 	if j < 0 or j >= s_hp.size() or s_hp[j] <= 0.0:
 		return
 	s_hp[j] -= dmg
 	battle.effects.add_hit_blood(s_pos[j], s_hp[j] <= 0.0, kind == "cav")
 	if s_hp[j] <= 0.0:
+		battle.note_kill(self, by)
 		battle.stats["losses"][team] += 1
 		battle.stats["kills"][1 - team] += 1
-		morale -= 118.0 / initial_count / discipline
+		var hit_k := 1.0
+		if by != null and not by.dead:
+			var bd := by.center.distance_to(center)
+			if bd < 110.0:
+				hit_k = 1.5   # salwa z bliska łamie ludzi bardziej niż ta sama strata z daleka
+			if hit_dir_mult(by.center) > 1.2:
+				hit_k *= 1.3   # ogień z flanki
+		morale -= 118.0 / initial_count / discipline * hit_k
+		morale_scar += 22.0 / initial_count   # każdy poległy obniża na stałe pułap ducha pułku
 		last_casualty_time = battle.sim_time
 
 
 func _update_morale(dt: float) -> void:
 	var now := battle.sim_time
 	var ratio := float(s_pos.size()) / initial_count
-	var cap := 40.0 + 60.0 * ratio
+	# pułap ducha: maleje ze stratami (kwadratowo - wykrwawiony pułk nie wraca do pełnej wiary) i z bliznami
+	# po wcześniejszych ucieczkach i rzeziach
+	var cap := clampf(25.0 + 75.0 * ratio * ratio - morale_scar, 20.0, 100.0)
+	var threatened := _enemy_d < fire_range + 60.0 or _enemy_d < 300.0
 
 	var surrounded := is_surrounded()
 	if surrounded and state != State.ROUTING:
@@ -3308,10 +3771,13 @@ func _update_morale(dt: float) -> void:
 		morale = minf(morale + (0.35 + 0.2 * mini(support, 2)) * discipline * dt, maxf(cap, morale))
 	if now - last_casualty_time > 3.0 and in_water_ratio < 0.1 and not surrounded:
 		var rate := 3.0 * discipline
+		if threatened and state != State.ROUTING:
+			rate = 0.45 * discipline   # wróg w zasięgu: szeregi trzymają się, ale nie odzyskują pewności siebie
 		if state == State.ROUTING:
-			var e := _nearest_enemy()
-			if e == null or e.center.distance_to(center) > 300.0:
-				rate = 5.0 * discipline
+			rate = 0.0
+			# uciekający najpierw muszą się oderwać i ochłonąć, dopiero potem oficerowie mogą ich zebrać
+			if _enemy_d > 300.0 and now - _rout_since > 8.0:
+				rate = 2.0 * discipline
 		else:
 			rate *= 1.0 + 0.25 * mini(support, 2)   # wsparcie sąsiadów: szybciej odzyskują ducha
 			rate *= 1.0 + battle.aura_at(self)      # Napoleon, marszałek, żandarmeria w pobliżu
@@ -3339,10 +3805,10 @@ func _update_morale(dt: float) -> void:
 	morale = clampf(morale, 0.0, 100.0)
 
 	var break_at := 25.0 if stamina < 20.0 else 18.0   # wyczerpani pękają szybciej
-	var min_ratio := 0.18
+	var min_ratio := 0.4     # po stracie ~60% ludzi pułk nie jest już zdolny do walki
 	if Battle.UNIT_TYPES[unit_key].get("steadfast", false):
 		break_at = 6.0      # Grenadierzy Pieszy Gwardii: "Gwardia umiera, ale się nie poddaje"
-		min_ratio = 0.3
+		min_ratio = 0.15
 	if state != State.ROUTING and (morale < break_at or ratio < min_ratio):
 		_start_rout()
 	elif state == State.ROUTING:
@@ -3351,10 +3817,12 @@ func _update_morale(dt: float) -> void:
 		if surrounded and ed < 160.0:
 			_surrender_step(dt)   # nie ma dokąd uciec - ludzie poddają się grupkami, nie cały pułk w jednej chwili
 			return
-		if ratio < 0.2 and now - _rout_since > 12.0 and ed > 400.0:
+		if ratio < min_ratio * 0.6 and now - _rout_since > 12.0 and ed > 400.0:
 			_disband(false)  # resztki rozbitego pułku rozchodzą się do domów
 			return
-		if morale > 42.0 and ratio >= 0.2:
+		# zebrać się może tylko pułk, który ma jeszcze z kim walczyć (margines nad progiem - inaczej co klatkę
+		# zbierałby się i uciekał na zmianę)
+		if morale > minf(42.0, cap - 3.0) and morale > break_at + 12.0 and ratio >= min_ratio + 0.03:
 			_try_rally(e)
 
 
@@ -3376,6 +3844,7 @@ func _try_rally(e: Regiment) -> void:
 func _start_rout() -> void:
 	state = State.ROUTING
 	_rout_since = battle.sim_time
+	morale_scar += 10.0   # pułk, który raz uciekł, już nigdy nie stoi tak pewnie
 	_in_column = false
 	waypoints.clear()
 	attack_target = null
@@ -3841,6 +4310,8 @@ static func _flag_color(nat: int, u: float, v: float) -> Color:
 			if v < 1.0 / 3.0:
 				return Color(0.97, 0.97, 0.96)
 			return Color(0.05, 0.22, 0.62) if v < 2.0 / 3.0 else Color(0.80, 0.10, 0.12)
+		5:   # Polska (Księstwo Warszawskie): karmazynowa z białym orłem
+			return Color(0.97, 0.97, 0.95) if _eagle_at(u, v) else Color(0.72, 0.08, 0.20)
 		_:   # Prusy: biała z czarnym orłem o rozpostartych skrzydłach
 			return Color(0.06, 0.06, 0.06) if _eagle_at(u, v) else Color(0.97, 0.97, 0.95)
 
@@ -4048,8 +4519,22 @@ func _uniform() -> Dictionary:
 			if v is Array:
 				v = Color(v[0], v[1], v[2], v[3] if v.size() > 3 else 1.0)
 			st[k] = v
+	# żywsze barwy na polu bitwy: kurtka, wyłogi i pióropusz mocniej nasycone i jaśniejsze (biel, czerń i szarości bez zmian)
+	for k in ["coat", "facing", "plume"]:
+		if st.get(k) is Color:
+			st[k] = vivid(st[k])
 	_style = st
 	return st
+
+
+const VIVID_SAT := 1.40    # mnożnik nasycenia barw munduru
+const VIVID_VAL := 1.65    # mnożnik jasności barw munduru
+
+
+static func vivid(c: Color) -> Color:
+	if c.a <= 0.0 or c.s < 0.2 or c.v < 0.12:
+		return c
+	return Color.from_hsv(c.h, minf(1.0, c.s * VIVID_SAT + 0.08), minf(1.0, c.v * VIVID_VAL + 0.05), c.a)
 
 
 static var _udb: Dictionary = {}
@@ -4546,6 +5031,44 @@ func _draw_bake() -> void:
 			_inf_one(Vector2.ZERO, Vector2.RIGHT, st, j)
 
 
+var _spr_texs: Array = []          # tekstury grup sprite'ów pułku (pamięć - nie budowane co klatkę)
+var _spr_texs_key := []
+var _spr_groups: Array = []        # GDScript (bez kernela): listy żołnierzy grup, wielokrotnego użytku
+static var _coat_w_pf := PackedFloat32Array()
+static var _coat_wh_pf := PackedFloat32Array()
+
+
+func _sprite_texs(tex: Texture2D, nh: int, npose: int) -> Array:
+	## Tekstury wszystkich grup (konie maść x chód, potem pozy) - liczone raz, gdy zmieni się klucz.
+	if _spr_texs.size() == nh + npose and _spr_texs_key.size() == 4 and _spr_texs_key[0] == tex 			and _spr_texs_key[1] == sprite_tex.size() and _spr_texs_key[2] == unit_key and _spr_texs_key[3] == Battle.nation(team):
+		return _spr_texs
+	_spr_texs_key = [tex, sprite_tex.size(), unit_key, Battle.nation(team)]
+	var sk := sprite_key()
+	if nh > 0 and _horse_texs.size() != nh:
+		_horse_texs.clear()
+		for g in nh:
+			_horse_texs.append(sprite_tex.get("horse#%d~%d" % [g % HORSE_FRAMES, g / HORSE_FRAMES], tex))
+	_spr_texs = []
+	for g in nh:
+		_spr_texs.append(_horse_texs[g])
+	for g in npose:
+		_spr_texs.append(sprite_tex.get(sk + String(Battle.POSE_SUFFIX[g]), tex) if g > 0 else tex)
+	return _spr_texs
+
+
+func _mm_for(g: int) -> MultiMesh:
+	while _mms.size() <= g:
+		_mms.append(null)
+		_mm_bufs.append(PackedFloat32Array())
+	if _mms[g] == null:
+		var nm := MultiMesh.new()
+		nm.transform_format = MultiMesh.TRANSFORM_2D
+		nm.use_colors = true
+		nm.mesh = _quad_mesh
+		_mms[g] = nm
+	return _mms[g]
+
+
 func _draw_sprites(tex: Texture2D) -> void:
 	## Cały pułk kilkoma draw_multimesh: każdy żołnierz = obrócony kwadrat z teksturą, lekko zróżnicowany odcieniem.
 	## Piechota ma 3 pozy: gotowy do strzału, ładowanie (muszkiet pionowo, stempel w lufie), ubijanie (stempel w górze).
@@ -4559,23 +5082,45 @@ func _draw_sprites(tex: Texture2D) -> void:
 	var horse := kind == "cav" and sprite_tex.has("horse#0~0")
 	var nh := HORSE_COATS.size() * HORSE_FRAMES if horse else 0
 	var POSES := nh + NPOSE
-	var texs: Array = []
-	var groups: Array = []
-	var sk := sprite_key()
-	if horse and _horse_texs.size() != nh:
-		_horse_texs.clear()
-		for g in nh:
-			_horse_texs.append(sprite_tex.get("horse#%d~%d" % [g % HORSE_FRAMES, g / HORSE_FRAMES], tex))
-	for g in nh:
-		texs.append(_horse_texs[g])
-		groups.append(PackedInt32Array())
-	for g in NPOSE:
-		texs.append(sprite_tex.get(sk + String(Battle.POSE_SUFFIX[g]), tex) if g > 0 else tex)
-		groups.append(PackedInt32Array())
-	var inf := kind == "inf"
+	var texs := _sprite_texs(tex, nh, NPOSE)
 	var t := battle.sim_time
 	var plain := kind == "art" or s_role.size() != n
 	var fdt := 0.0 if battle.paused else clampf(get_process_delta_time(), 0.0, 0.1) * battle.time_scale
+	var posed := kind == "art" and _pose_pos.size() == n
+	var big_horse := 1.1 if base_key == "cuirassiers" or base_key == "dragoons" else 1.0
+	if kernel != null:
+		# bufory MultiMesh liczy C++ (pozy, chody koni, maści, transformacje) - tu tylko rysowanie
+		if _coat_w_pf.is_empty():
+			_coat_w_pf = PackedFloat32Array(COAT_W)
+			_coat_wh_pf = PackedFloat32Array(COAT_W_HEAVY)
+		var heavy_dark := base_key == "cuirassiers" or (base_key == "dragoons" and Battle.nation(team) == 1)
+		var bufs: Array = kernel.build_sprites(self, PackedFloat32Array([float(horse), float(nh), float(plain),
+			float(kind == "cav"), float(kind == "inf"), float(posed), big_horse, t, fdt, walk_speed,
+			float(kind == "inf" and (state == State.CHARGING or state == State.MELEE)),
+			float(state == State.MELEE or state == State.ROUTING), float(square), float(wedge),
+			float(files_for(n) * 2), reload_time, SPRITE_WORLD, float(NPOSE), float(HORSE_FRAMES)]),
+			_coat_wh_pf if heavy_dark else _coat_w_pf)
+		# ostatni element: prostokąt pułku (gotowy custom_aabb - serwer nie przelicza AABB po każdej zmianie bufora)
+		var bb: PackedFloat32Array = bufs[POSES] if bufs.size() > POSES else PackedFloat32Array()
+		var aabb := AABB(Vector3(bb[0], bb[1], 0.0), Vector3(bb[2] - bb[0], bb[3] - bb[1], 0.0)) if bb.size() == 4 else AABB()
+		for g in mini(POSES, bufs.size()):
+			var buf: PackedFloat32Array = bufs[g]
+			if buf.is_empty():
+				continue
+			var mm := _mm_for(g)
+			var cnt := buf.size() / 12
+			if mm.instance_count != cnt:
+				mm.instance_count = cnt
+			mm.custom_aabb = aabb
+			mm.buffer = buf
+			draw_multimesh(mm, texs[g])
+		return
+	while _spr_groups.size() < POSES:
+		_spr_groups.append(PackedInt32Array())
+	for g in POSES:
+		var gl: PackedInt32Array = _spr_groups[g]   # zmienna dzieli tablicę z _spr_groups (rzutowanie "as" zrobiłoby kopię)
+		gl.clear()
+	var groups := _spr_groups
 	if horse and _gait_sp.size() != n:
 		_gait_sp.resize(n)
 		_gait_acc.resize(n)
@@ -4587,26 +5132,18 @@ func _draw_sprites(tex: Texture2D) -> void:
 			else:
 				groups[nh + _anim_pose(i, t)].append(i)
 	var S := SPRITE_WORLD
-	var posed := kind == "art" and _pose_pos.size() == n
-	var big_horse := 1.1 if base_key == "cuirassiers" or base_key == "dragoons" else 1.0
-	while _mms.size() < POSES:
-		_mms.append(null)
-		_mm_bufs.append(PackedFloat32Array())
 	for g in POSES:
 		var idx: PackedInt32Array = groups[g]
 		if idx.is_empty():
 			continue
-		if _mms[g] == null:
-			var nm := MultiMesh.new()
-			nm.transform_format = MultiMesh.TRANSFORM_2D
-			nm.use_colors = true
-			nm.mesh = _quad_mesh
-			_mms[g] = nm
-		var mm: MultiMesh = _mms[g]
-		if mm.instance_count != idx.size():
-			mm.instance_count = idx.size()
-			_mm_bufs[g].resize(idx.size() * 12)
+		var mm := _mm_for(g)
+		mm.custom_aabb = AABB()   # tu serwer liczy AABB sam (wspólne MultiMesh z wersją C++)
+		# bufor wyjęty z tablicy na czas wypełniania - bez kopii przy zapisie (copy-on-write)
 		var buf: PackedFloat32Array = _mm_bufs[g]
+		_mm_bufs[g] = PackedFloat32Array()
+		if mm.instance_count != idx.size() or buf.size() != idx.size() * 12:
+			mm.instance_count = idx.size()
+			buf.resize(idx.size() * 12)
 		var Sg := S * (big_horse if g < nh else 1.0)   # ciężka jazda: większe konie (ten sam sprite, większy kwadrat)
 		var k := 0
 		for i in idx:
@@ -4630,8 +5167,8 @@ func _draw_sprites(tex: Texture2D) -> void:
 			buf[k + 10] = shade
 			buf[k + 11] = 1.0
 			k += 12
-		_mm_bufs[g] = buf
 		mm.buffer = buf
+		_mm_bufs[g] = buf
 		draw_multimesh(mm, texs[g])
 
 

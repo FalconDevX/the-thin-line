@@ -22,48 +22,57 @@ const TOP_H := 44.0
 const MINI_W := 240.0
 const MINI_H := 160.0
 const SIDE_W := 330.0
-const BANNER := Vector2(66, 160)   # większe sztandary w dolnym pasku (portrety lepiej widoczne)
+const BANNER := Vector2(66, 140)   # większe sztandary w dolnym pasku (portrety lepiej widoczne)
 const BANNER_GAP := 5.0
 const ARMY_GAP := 14.0
 
 const CONTROLS := [
 	["Selection", [
 		["Left click", "select a regiment, town or village"],
-		["Shift + drag", "box-select regiments"],
+		["Shift + drag", "box-select (or drag with nothing selected)"],
 		["Shift + click", "add / remove from selection"],
-		["Ctrl + A", "select the whole army"],
+		["Ctrl + A", "select all your regiments"],
 		["Banners", "click: select, double-click: jump"],
 		["G  /  U", "form army from selection / leave army"],
 		["Ctrl + 1..9", "put selection into army 1..9"],
 		["1..9", "select army (press twice: jump to it)"],
 	]],
 	["Orders", [
-		["Left drag", "draw battle line: place, facing, width"],
 		["Right click", "march to a point (keeps formation)"],
-		["Right click enemy", "charge with bayonets / sabres"],
+		["Right drag", "draw battle line: place, facing, width"],
+		["Left drag", "draw a route (curves, arcs) for the selection"],
+		["Alt + right drag", "move the whole planned formation of the selection"],
+		["  + left (hold)", "while dragging: rotate the whole formation"],
+		["Left click enemy", "open fire (cavalry: charge)"],
+		["Double-click enemy", "attack in melee - bayonets / sabres"],
+		["Click other enemy", "in melee: break off and attack the new target"],
 		["H", "halt"],
 		["Q", "infantry square vs cavalry (toggle)"],
+		["K", "infantry skirmish order - loose line (toggle)"],
+		["V", "cavalry wedge / line (toggle)"],
+		["B", "artillery ammunition: auto, ball, shell, canister"],
 		["X", "march pace: quick (two arrows) / slow (one arrow)"],
 		["Hold Space", "show all regiments and their orders"],
 	]],
 	["Camera & game", [
 		["Mouse wheel", "zoom in / out (far out = whole map)"],
-		["WASD / middle drag", "move camera (or click the minimap)"],
+		["WASD / middle drag", "move camera (screen edge, minimap click)"],
 		["F  /  C", "focus selection  /  jump to your capital"],
-		["P  /  + -", "pause  /  game speed faster / slower"],
+		["P", "pause - orders can still be given while paused"],
+		["+  /  -", "game speed faster / slower"],
 		["Esc / F1", "this menu       Ctrl + R: restart"],
 	]],
 	["Tips", [
 		["Economy", "town +180, village +60 gold/min"],
 		["Garrison", "3 regiments in a town, 1 in a village: no upkeep"],
 		["Terrain", "swamp/ravine slow, mountains impassable"],
-		["Rivers", "infantry and cavalry wade across slowly; guns need a bridge or ford"],
+		["Rivers", "men wade across slowly; guns need a bridge or ford"],
 		["Fatigue", "running, charging and melee tire men; rest restores them"],
 		["Army limit", "over your limit, upkeep and recruit costs climb steeply"],
 		["Support", "regiments near friends hold morale; isolated ones waver"],
 		["Artillery", "limbers up to march fast, unlimbers to fire"],
 		["Flanking", "attacks from side x1.5, from rear x2.2"],
-		["Encircled", "ringed on 5 of 8 sides: morale bleeds, broken units surrender"],
+		["Encircled", "hemmed in on 5 of 8 sides: morale bleeds, broken men yield"],
 	]],
 ]
 
@@ -74,11 +83,31 @@ const BODY_SCALE := 1.15   # Garamond ma niskie litery, więc nieco powiększamy
 var menu_tab := 0
 var recruit_tab := 0       # zakładka werbunku (Francja: Liniowe/Elita/Gwardia/Wsparcie/Sojusznicy)
 var _portraits := {}
+var _card_anchor: Regiment   # ostatnio kliknięta karta w dolnym pasku (początek zakresu dla Shift+klik)
 var draw_us := 0  # czas rysowania HUD (diagnostyka)
 var _hits: Array = []       # [Rect2, akcja, dane]
 var _blockers: Array = []   # prostokąty paneli (kliknięcie w nie nie trafia w mapę)
 var _minimap: ImageTexture
 var _mini_rect := Rect2()
+
+# --- skala interfejsu: HUD rysowany w wirtualnym ekranie _vs (= okno / ui_s), znaczniki na mapie - w pikselach ekranu
+var ui_s := 1.0
+var _vs := Vector2(1600, 900)
+var _hud := false                       # trwa rysowanie HUD (przeskalowanego)
+var _base := Transform2D.IDENTITY       # bieżąca transformacja bazowa (skala HUD albo tożsamość)
+var _edit_font_px := 0
+
+# --- podgląd wrogiego pułku (tylko do odczytu), znaczniki rozkazów, podpowiedzi, odstępy napisów, przewijanie kart
+var _enemy_info: Regiment
+var _order_marks: Array = []            # [pozycja świata, kolor, czas startu]
+const ORDER_MARK_T := 0.6
+var _tips: Array = []                   # [Rect2, tekst] - podpowiedzi zarejestrowane w tej klatce
+var _tip_cur := ""
+var _tip_since := 0.0
+var _label_rects: Array[Rect2] = []     # zajęte miejsca napisów pułków (proste rozsuwanie w pionie)
+var _card_scroll := 0                   # pierwsza widoczna karta, gdy nie mieszczą się w pasku
+var _card_scroll_max := 0
+var _card_strip := Rect2()
 
 
 var _ip_edit: LineEdit
@@ -93,12 +122,13 @@ static var _last_name := ""
 
 var title := false        # ekran tytułowy (menu główne) zamiast menu pauzy
 var sub := ""             # podstrona menu głównego: "", "battle", "mp", "howto", "settings"
+const NAVAL_ENABLED := false   # bitwy morskie jeszcze niegotowe: brak pozycji w menu głównym
 const MP_COMING_SOON := true   # gra sieciowa jeszcze niedostępna: pozycja w menu jest wyszarzona ("Coming soon")
 var _vol_drag: Array = [] # przeciągany suwak głośności: [klucz, prostokąt]
 
 
 func _click_sound(action: String) -> void:
-	if action in ["card", "army", "minimap", "vol"]:
+	if action in ["card", "army", "minimap", "vol", "msg_reg"]:
 		return
 	if action in ["restart", "quick", "net_start", "start_title"]:
 		UiSound.play("start")
@@ -137,10 +167,12 @@ func _can_continue() -> bool:
 func _process(_d: float) -> void:
 	if _ip_edit == null or battle == null:
 		return
+	_update_scale()
+	_hudtest(_d)
 	if not _vol_drag.is_empty():
 		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			var vr: Rect2 = _vol_drag[1]
-			GameSettings.set_value(_vol_drag[0], (get_local_mouse_position().x - vr.position.x) / vr.size.x)
+			GameSettings.set_value(_vol_drag[0], (_mouse().x - vr.position.x) / vr.size.x)
 		else:
 			if _vol_drag[0] == "ui":
 				UiSound.play("click")   # próbka głośności dźwięków interfejsu
@@ -150,12 +182,87 @@ func _process(_d: float) -> void:
 	_ip_edit.visible = show
 	_name_edit.visible = show
 	if show:
-		_ip_edit.position = _ip_rect.position
-		_ip_edit.size = _ip_rect.size
-		_name_edit.position = _name_rect.position
-		_name_edit.size = _name_rect.size
+		_ip_edit.position = _ip_rect.position * ui_s
+		_ip_edit.size = _ip_rect.size * ui_s
+		_name_edit.position = _name_rect.position * ui_s
+		_name_edit.size = _name_rect.size * ui_s
 	_last_ip = _ip_edit.text
 	_last_name = _name_edit.text
+
+
+var _hudtest_t := -1.0
+
+
+func _hudtest(d: float) -> void:
+	## Test (--autotest --hudtest): podgląd wroga, pauza, znacznik rozkazu, komunikat z pułkiem; zrzut hud_test.png.
+	if _hudtest_t < 0.0:
+		if not OS.get_cmdline_user_args().has("--hudtest"):
+			_hudtest_t = 1e9
+			return
+		_hudtest_t = 0.0
+	if _hudtest_t > 1e8:
+		return
+	var prev := _hudtest_t
+	_hudtest_t += d
+	if prev < 5.0 and _hudtest_t >= 5.0:
+		battle.menu_open = false
+		title = false
+		var none: Array[Regiment] = []
+		battle._set_selection(none)
+		for r in battle.regiments:
+			if r.team == 1:
+				show_enemy_info(r)
+				battle.cam.position = r.centroid()
+				break
+		for r in battle.regiments:
+			if r.team == 0:
+				order_marker(r.centroid() + Vector2(120, 0), Color(1.0, 0.86, 0.35))
+				battle.message("Test message - click to look at %s" % r.reg_name, r)
+				break
+		order_failed("Cannot march there.")
+		battle.paused = true
+	if prev < 5.25 and _hudtest_t >= 5.25:
+		get_viewport().get_texture().get_image().save_png("user://hud_test.png")
+		print("hudtest saved enemy=", _enemy_info != null, " ui_s=", ui_s)
+	if prev < 5.6 and _hudtest_t >= 5.6:
+		get_tree().quit()
+
+
+func _update_scale() -> void:
+	## Skala HUD wg ustawień i rozmiaru okna; pola tekstowe (adres, imię, czat) dostają pasującą czcionkę.
+	var vp := size
+	if vp.x < 2.0 or vp.y < 2.0:
+		vp = get_viewport_rect().size
+	ui_s = GameSettings.ui_scale_for(vp)
+	_vs = vp / ui_s
+	var px := roundi(17.0 * ui_s)
+	if px != _edit_font_px and _ip_edit != null:
+		_edit_font_px = px
+		for e in [_ip_edit, _name_edit, _chat_edit]:
+			(e as LineEdit).add_theme_font_size_override("font_size", px)
+
+
+func _begin_hud() -> void:
+	_hud = true
+	_base = Transform2D(0.0, Vector2(ui_s, ui_s), 0.0, Vector2.ZERO)
+	if ui_s != 1.0:
+		draw_set_transform_matrix(_base)
+
+
+func _end_hud() -> void:
+	if _hud and ui_s != 1.0:
+		draw_set_transform_matrix(Transform2D.IDENTITY)
+	_hud = false
+	_base = Transform2D.IDENTITY
+
+
+func _xf_push(pos: Vector2, rot: float, scl: Vector2) -> void:
+	## draw_set_transform złożone z bieżącą transformacją bazową (skala HUD).
+	draw_set_transform_matrix(_base * Transform2D(rot, scl, 0.0, pos))
+
+
+func _xf_pop() -> void:
+	draw_set_transform_matrix(_base)
 
 
 func _make_edit(txt: String, hint: String) -> LineEdit:
@@ -192,6 +299,15 @@ func _ready() -> void:
 		(font_map_italic as FontVariation).variation_transform = Transform2D(Vector2(1.0, 0.0), Vector2(-0.21, 1.0), Vector2.ZERO)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# test: --winsize 1366x768 - inny rozmiar okna (sprawdzenie skali interfejsu)
+	var ua := OS.get_cmdline_user_args()
+	var wi := ua.find("--winsize")
+	if wi >= 0 and wi + 1 < ua.size() and DisplayServer.get_name() != "headless":
+		var parts := ua[wi + 1].split("x")
+		if parts.size() == 2:
+			var ws := Vector2i(int(parts[0]), int(parts[1]))
+			get_window().set_deferred("size", ws)
+			print("winsize test: ", ws)
 	_build_minimap()
 	if UiSound.inst == null:
 		# pod korzeniem drzewa: przeżywa przeładowanie sceny, więc werbel startu nie urywa się
@@ -213,16 +329,23 @@ func _draw_impl() -> void:
 	if battle == null:
 		return
 	var _t0 := Time.get_ticks_usec()
+	_update_scale()
 	_hits.clear()
 	_blockers.clear()
+	_tips.clear()
+	_label_rects.clear()
 	var t := Time.get_ticks_msec() / 1000.0
 	_dt = clampf(t - _last_draw_t, 0.0, 0.1)
 	_last_draw_t = t
 	_hover_key = ""
 	if battle.menu_open and title and battle.result_text == "":
+		_begin_hud()
 		_draw_title()
+		_draw_tip()
+		_end_hud()
 		_after_draw()
 		return
+	# --- znaczniki na mapie (piksele ekranu, bez skali HUD)
 	var xf := battle.get_viewport().get_canvas_transform()
 	if Terrain.paper > 0.5:
 		_draw_map_title(xf)
@@ -231,33 +354,67 @@ func _draw_impl() -> void:
 	for r in battle.regiments:
 		if r.team == 0:
 			_draw_orders(r, xf)
+	_draw_order_marks(xf, t)
+	var labels_on := _labels_on()
 	for r in battle.regiments:
-		_draw_icon(r, xf, t)   # portrety zawsze - z bliska wiszą nad pułkiem
-	if battle.soldier_alpha > 0.3 and battle.icon_alpha < 0.25:
+		_draw_icon(r, xf, t, labels_on)   # portrety zawsze - z bliska wiszą nad pułkiem
+	if labels_on:
 		for r in battle.regiments:
-			_draw_label(r, xf)
+			if r.selected:
+				_draw_label(r, xf)   # zaznaczone pierwsze: ich napisy zostają na miejscu, inne się odsuwają
+		for r in battle.regiments:
+			if not r.selected:
+				_draw_label(r, xf)
 	_draw_drag_preview(xf)
+	_draw_tutorial_marks()
 	if battle.box_active:
 		var rect := Rect2(battle.box_start, get_local_mouse_position() - battle.box_start).abs()
 		draw_rect(rect, Color(1, 1, 1, 0.08))
 		draw_rect(rect, Color(GOLD, 0.8), false, 1.0)
 
+	# --- interfejs (skalowany)
+	_begin_hud()
 	_draw_top_bar()
-	_draw_messages()
 	_draw_chat()
 	_draw_minimap(xf)
 	_draw_cards()
 	_draw_tutorial()
+	_draw_pause_banner()
+	_draw_messages()
 	if battle.selected_settlement != null:
 		_draw_settlement_panel()
 	elif not battle.selected.is_empty():
 		_draw_unit_panel()
+	elif _enemy_info != null:
+		_draw_enemy_panel()
 	if battle.result_text != "":
 		_draw_result()
 	elif battle.menu_open:
 		_draw_menu()
+	_draw_tip()
+	_end_hud()
 	_after_draw()
 	draw_us = Time.get_ticks_usec() - _t0
+
+
+func _labels_on() -> bool:
+	## Z bliska nad pułkami wiszą pełne napisy (_draw_label) - wtedy znacznik nie powtarza nazwy.
+	return battle.soldier_alpha > 0.3 and battle.icon_alpha < 0.25
+
+
+func _place_label(r: Rect2, dir: float) -> Rect2:
+	## Proste rozsuwanie napisów: dopóki prostokąt nachodzi na już narysowany, przesuwa go w pionie (dir -1 w górę).
+	for _k in 3:   # najwyżej 2 przesunięcia - dalej napis odjeżdżałby od swojego pułku
+		var hit := false
+		for o in _label_rects:
+			if o.intersects(r):
+				hit = true
+				break
+		if not hit:
+			break
+		r.position.y += dir * (r.size.y + 1.0)
+	_label_rects.append(r)
+	return r
 
 
 func _after_draw() -> void:
@@ -294,30 +451,51 @@ func _load_font(file: String, weight: int) -> Font:
 static var _caps_cache := {}
 
 
-func _font_for(s: String, size: int) -> Array:
-	## [czcionka, rozmiar]: duże napisy i WERSALIKI -> Cinzel, reszta -> Garamond (powiększony).
+func _is_caps(s: String) -> bool:
 	var caps: Variant = _caps_cache.get(s)
 	if caps == null:
 		caps = s.to_upper() == s and s.to_lower() != s
 		if _caps_cache.size() > 4000:
 			_caps_cache.clear()
 		_caps_cache[s] = caps
-	if size >= 18 or caps:
-		return [font_title, size]
-	return [font, int(round(size * BODY_SCALE))]
+	return caps
+
+
+func _ffont(s: String, size: int) -> Font:
+	## Duże napisy i WERSALIKI -> Cinzel, reszta -> Garamond (powiększony, patrz _fsize).
+	return font_title if size >= 18 or _is_caps(s) else font
+
+
+func _fsize(s: String, size: int) -> int:
+	return size if size >= 18 or _is_caps(s) else int(round(size * BODY_SCALE))
+
+
+func _font_for(s: String, size: int) -> Array:
+	## [czcionka, rozmiar] (zgodność; w pętlach rysowania używane są _ffont/_fsize bez tworzenia tablic).
+	return [_ffont(s, size), _fsize(s, size)]
 
 
 func _text(s: String, pos: Vector2, size: int, col: Color, align := 0, outline := true) -> void:
 	## align: 0 = lewo, 1 = środek, 2 = prawo
 	var p := pos
-	var w := _tw(s, size)
-	if align == 1:
-		p.x -= w * 0.5
-	elif align == 2:
-		p.x -= w
-	var fs := _font_for(s, size)
-	var f: Font = fs[0]
-	var sz: int = fs[1]
+	if align != 0:
+		var w := _tw(s, size)
+		if align == 1:
+			p.x -= w * 0.5
+		else:
+			p.x -= w
+	var f := _ffont(s, size)
+	var sz := _fsize(s, size)
+	if _hud and ui_s != 1.0:
+		# HUD w innej skali: napis rysowany w pikselach ekranu czcionką w docelowym rozmiarze (ostry, nie rozmyty)
+		draw_set_transform_matrix(Transform2D.IDENTITY)
+		var sp := _base * p
+		var fs := maxi(1, roundi(sz * ui_s))
+		if outline:
+			draw_string_outline(f, sp, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, maxi(1, roundi(4.0 * ui_s)), Color(0, 0, 0, col.a * 0.7))
+		draw_string(f, sp, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+		draw_set_transform_matrix(_base)
+		return
 	if outline:
 		draw_string_outline(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, 4, Color(0, 0, 0, col.a * 0.7))
 	draw_string(f, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
@@ -342,14 +520,17 @@ func _text_wrap(s: String, box: Rect2, size: int, col: Color) -> void:
 
 
 func _tw(s: String, size: int) -> float:
-	var key := "%s|%d" % [s, size]
-	var w: Variant = _tw_cache.get(key)
+	## Szerokość napisu (pamięć podręczna osobno dla każdego rozmiaru - bez składania kluczy co wywołanie).
+	var d: Variant = _tw_cache.get(size)
+	if d == null:
+		d = {}
+		_tw_cache[size] = d
+	var w: Variant = (d as Dictionary).get(s)
 	if w == null:
-		if _tw_cache.size() > 6000:
-			_tw_cache.clear()
-		var fs := _font_for(s, size)
-		w = (fs[0] as Font).get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs[1]).x
-		_tw_cache[key] = w
+		if (d as Dictionary).size() > 3000:
+			(d as Dictionary).clear()
+		w = _ffont(s, size).get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, _fsize(s, size)).x
+		d[s] = w
 	return w
 
 
@@ -359,16 +540,21 @@ var _tw_cache := {}
 
 func _fit(s: String, size: int, width: float) -> String:
 	## Przycina napis do szerokości (wynik zapamiętany - liczenie szerokości tekstu jest drogie).
-	var key := "%s|%d|%d" % [s, size, int(width)]
-	if _fit_cache.has(key):
-		return _fit_cache[key]
-	if _fit_cache.size() > 4000:
-		_fit_cache.clear()
+	var ik := size * 100000 + int(width)
+	var d: Variant = _fit_cache.get(ik)
+	if d == null:
+		d = {}
+		_fit_cache[ik] = d
+	var hit: Variant = (d as Dictionary).get(s)
+	if hit != null:
+		return hit
+	if (d as Dictionary).size() > 2000:
+		(d as Dictionary).clear()
 	var out := s
 	while out.length() > 3 and _tw(out, size) > width:
 		out = out.left(out.length() - 1)
 	out = out if out == s else out.strip_edges() + "."
-	_fit_cache[key] = out
+	d[s] = out
 	return out
 
 
@@ -398,7 +584,8 @@ var test_mouse := Vector2.INF   # test: wymuszona pozycja kursora (okno bez foku
 
 
 func _mouse() -> Vector2:
-	return test_mouse if test_mouse != Vector2.INF else get_local_mouse_position()
+	## Kursor we współrzędnych HUD (po skali interfejsu).
+	return (test_mouse if test_mouse != Vector2.INF else get_local_mouse_position()) / ui_s
 
 
 var _anim_seen := {}       # przyciski narysowane w tej klatce (reszta traci podświetlenie)
@@ -550,7 +737,35 @@ func _unit_symbol(rect: Rect2, kind: String, key: String, col: Color) -> void:
 		draw_circle(Vector2(rect.get_center().x, rect.position.y - 3), 2.5, Color(1, 0.85, 0.3, col.a))
 
 
-func _arrow(from: Vector2, to: Vector2, col: Color, width: float, outline := true) -> void:
+func _fade_line(a: Vector2, b: Vector2, col: Color, width: float, fade_px: float) -> void:
+	## Linia, która przy początku (przy oddziale) płynnie wyłania się z przezroczystości na odcinku fade_px.
+	var d := b - a
+	var ln := d.length()
+	if ln < 1.0:
+		return
+	var fz := minf(fade_px, ln * 0.6)
+	var pts := PackedVector2Array()
+	var al := PackedFloat32Array()
+	const N := 10
+	for k in N + 1:
+		var u := fz * float(k) / N
+		pts.append(a + d / ln * u)
+		var t := u / maxf(fz, 0.001)
+		al.append(t * t * (3.0 - 2.0 * t))
+	if ln > fz + 0.5:
+		pts.append(b)
+		al.append(1.0)
+	var oc := Color(0.04, 0.03, 0.02, minf(1.0, col.a * 0.95))
+	var oc_cols := PackedColorArray()
+	var cols := PackedColorArray()
+	for v in al:
+		oc_cols.append(Color(oc, oc.a * v))
+		cols.append(Color(col, col.a * v))
+	draw_polyline_colors(pts, oc_cols, width + 3.2, true)
+	draw_polyline_colors(pts, cols, width, true)
+
+
+func _arrow(from: Vector2, to: Vector2, col: Color, width: float, outline := true, fade_px := 0.0) -> void:
 	## Strzałka w kolorze oddziału, z ciemnym obrysem, żeby była widoczna na każdym terenie.
 	var d := to - from
 	if d.length() < 4.0:
@@ -561,6 +776,16 @@ func _arrow(from: Vector2, to: Vector2, col: Color, width: float, outline := tru
 		to, to - dir * head + dir.orthogonal() * head * 0.5, to - dir * head - dir.orthogonal() * head * 0.5,
 	])
 	var end := to - dir * head * 0.7
+	if fade_px > 0.0:
+		var oc2 := Color(0.04, 0.03, 0.02, minf(1.0, col.a * 0.95))
+		var big2 := PackedVector2Array()
+		var c2 := (tri[0] + tri[1] + tri[2]) / 3.0
+		for q in tri:
+			big2.append(c2 + (q - c2) * 1.45)
+		draw_colored_polygon(big2, oc2)
+		_fade_line(from, end, col, width, fade_px)
+		draw_colored_polygon(tri, col)
+		return
 	if outline:
 		var oc := Color(0.04, 0.03, 0.02, minf(1.0, col.a * 0.95))
 		draw_line(from, end, oc, width + 3.2, true)
@@ -573,6 +798,69 @@ func _arrow(from: Vector2, to: Vector2, col: Color, width: float, outline := tru
 	draw_colored_polygon(tri, col)
 
 
+func _curve_arrow(sp: PackedVector2Array, col: Color, width: float, fade_px := 0.0, head_on := true) -> void:
+	## Gładka, zakrzywiona strzałka po linii `sp` (ekran): jedna wstęga z ciemnym obrysem, wyłaniająca się
+	## z przezroczystości na pierwszych `fade_px` pikselach, z grotem ustawionym wzdłuż końcówki łuku.
+	var n := sp.size()
+	if n < 2:
+		return
+	var head := 8.0 + width * 2.0
+	var end := sp[n - 1]
+	var total := 0.0
+	for k in range(1, n):
+		total += sp[k].distance_to(sp[k - 1])
+	if total < 4.0:
+		return
+	head_on = head_on and total > head * 1.2
+	# kierunek grota: od punktu leżącego ok. długość grota wstecz po łuku
+	var back := end
+	var acc := 0.0
+	for k in range(n - 1, 0, -1):
+		acc += sp[k].distance_to(sp[k - 1])
+		back = sp[k - 1]
+		if acc >= head:
+			break
+	var dir := (end - back).normalized() if end.distance_to(back) > 0.5 else Vector2.RIGHT
+	var body := PackedVector2Array()
+	var cols := PackedColorArray()
+	var oc_cols := PackedColorArray()
+	var oc := Color(0.04, 0.03, 0.02, minf(1.0, col.a * 0.95))
+	var dist := 0.0
+	var trim := head * 0.7 if head_on else 0.0
+	for k in n:
+		if k > 0:
+			dist += sp[k].distance_to(sp[k - 1])
+		var p := sp[k]
+		if dist > total - trim:
+			# ostatni kawałek wstęgi kończy się pod grotem
+			body.append(end - dir * trim)
+			var t0 := clampf((total - trim) / fade_px, 0.0, 1.0) if fade_px > 0.0 else 1.0
+			var al0 := t0 * t0 * (3.0 - 2.0 * t0)
+			cols.append(Color(col, col.a * al0))
+			oc_cols.append(Color(oc, oc.a * al0))
+			break
+		body.append(p)
+		var t := clampf(dist / fade_px, 0.0, 1.0) if fade_px > 0.0 else 1.0
+		var al := t * t * (3.0 - 2.0 * t)
+		cols.append(Color(col, col.a * al))
+		oc_cols.append(Color(oc, oc.a * al))
+	var tri := PackedVector2Array([
+		end, end - dir * head + dir.orthogonal() * head * 0.5, end - dir * head - dir.orthogonal() * head * 0.5,
+	])
+	var big := PackedVector2Array()
+	var c := (tri[0] + tri[1] + tri[2]) / 3.0
+	for q in tri:
+		big.append(c + (q - c) * 1.45)
+	if body.size() >= 2:
+		draw_polyline_colors(body, oc_cols, width + 3.2, true)
+	if head_on:
+		draw_colored_polygon(big, oc)
+	if body.size() >= 2:
+		draw_polyline_colors(body, cols, width, true)
+	if head_on:
+		draw_colored_polygon(tri, col)
+
+
 func _line_out(a: Vector2, b: Vector2, col: Color, width: float) -> void:
 	draw_line(a, b, Color(0.04, 0.03, 0.02, minf(1.0, col.a * 0.95)), width + 3.2, true)
 	draw_line(a, b, col, width, true)
@@ -581,24 +869,78 @@ func _line_out(a: Vector2, b: Vector2, col: Color, width: float) -> void:
 # ================================================================== kliknięcia w interfejs
 
 func over_hud(pos: Vector2) -> bool:
+	## pos w pikselach ekranu (np. z InputEventMouseButton).
+	return _over_hud_local(pos / ui_s)
+
+
+func _over_hud_local(p: Vector2) -> bool:
 	if battle.menu_open or battle.result_text != "":
 		return true
 	for r in _blockers:
-		if (r as Rect2).has_point(pos):
+		if (r as Rect2).has_point(p):
 			return true
 	return false
 
 
 func hud_click(pos: Vector2, button: int, shift: bool, dbl: bool) -> bool:
-	## Zwraca true, gdy kliknięcie zostało obsłużone przez interfejs.
+	## Zwraca true, gdy kliknięcie zostało obsłużone przez interfejs. pos w pikselach ekranu.
+	var p := pos / ui_s
 	for i in range(_hits.size() - 1, -1, -1):
 		var h: Array = _hits[i]
-		if (h[0] as Rect2).has_point(pos):
+		if (h[0] as Rect2).has_point(p):
 			if button == MOUSE_BUTTON_LEFT or h[1] == "minimap":
 				_click_sound(h[1])
-				_do(h[1], h[2], button, shift, dbl, pos)
+				_do(h[1], h[2], button, shift, dbl, p)
 			return true
-	return over_hud(pos)
+	return _over_hud_local(p)
+
+
+func hud_wheel(pos: Vector2, dir: int) -> bool:
+	## Kółko myszy nad interfejsem (wołane przez kamerę zamiast zoomu): przewija pasek kart.
+	var p := pos / ui_s
+	if _card_scroll_max > 0 and _card_strip.grow(4.0).has_point(p):
+		_card_scroll = clampi(_card_scroll + dir * 2, 0, _card_scroll_max)
+		return true
+	return false
+
+
+func _tip(r: Rect2, text: String) -> void:
+	## Podpowiedź pokazywana po chwili trzymania kursora nad prostokątem (współrzędne HUD).
+	_tips.append([r, text])
+
+
+func _draw_tip() -> void:
+	var m := _mouse()
+	var txt := ""
+	var at := Rect2()
+	for i in range(_tips.size() - 1, -1, -1):
+		if (_tips[i][0] as Rect2).has_point(m):
+			txt = _tips[i][1]
+			at = _tips[i][0]
+			break
+	var now := Time.get_ticks_msec() / 1000.0
+	if txt != _tip_cur:
+		_tip_cur = txt
+		_tip_since = now
+	if txt == "" or now - _tip_since < 0.45:
+		return
+	var w := minf(_tw(txt, 12) + 18.0, 420.0)
+	var lines := 1
+	if _tw(txt, 12) + 18.0 > 420.0:
+		lines = ceili((_tw(txt, 12) + 30.0) / 400.0)
+	var h := 10.0 + lines * 17.0
+	var bx := clampf(m.x + 14.0, 4.0, _vs.x - w - 4.0)
+	var by := m.y + 22.0
+	if by + h > _vs.y - 4.0:
+		by = at.position.y - h - 6.0
+	var box := Rect2(bx, by, w, h)
+	draw_rect(Rect2(box.position + Vector2(2, 3), box.size), Color(0, 0, 0, 0.4))
+	draw_rect(box, Color(0.05, 0.05, 0.06, 0.97))
+	draw_rect(box, GOLD_DIM, false, 1.0)
+	if lines == 1:
+		_text(txt, Vector2(box.position.x + 9.0, box.end.y - 9.0), 12, CREAM, 0, false)
+	else:
+		_text_wrap(txt, Rect2(box.position.x + 9.0, box.position.y - 2.0, w - 18.0, h), 12, CREAM)
 
 
 func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos: Vector2) -> void:
@@ -659,16 +1001,26 @@ func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos
 			_vol_drag = [data[0], data[1]]
 			GameSettings.set_value(data[0], (pos.x - (data[1] as Rect2).position.x) / (data[1] as Rect2).size.x)
 		"fullscreen":
-			GameSettings.fullscreen = data
-			GameSettings.apply()
-			GameSettings.save()
+			GameSettings.set_option("fullscreen", data)
 		"opt":
-			if data[0] == "fullscreen":
-				GameSettings.fullscreen = data[1]
-				GameSettings.apply()
-				GameSettings.save()
-			else:
-				GameSettings.set_option(data[0], data[1])
+			GameSettings.set_option(data[0], data[1])
+			if data[0] in ["friend_foe", "colorblind"]:
+				_site_icons.clear()   # ikony osad mają barwę właściciela wpieczoną w teksturę
+				if battle.has_method("refresh_team_colors"):
+					battle.call("refresh_team_colors")   # przekolorowanie pułków już na polu
+		"opt_step":
+			_step_option(str(data[0]), int(data[1]))
+		"msg_reg":
+			var mr: Regiment = data
+			if is_instance_valid(mr) and not mr.dead:
+				battle.cam.position = mr.centroid()
+		"card_scroll":
+			_card_scroll = clampi(_card_scroll + int(data) * 3, 0, _card_scroll_max)
+		"enemy_close":
+			_enemy_info = null
+		"skirmish":
+			if battle.has_method("toggle_skirmish"):
+				battle.call("toggle_skirmish")
 		"map_size":
 			Battle.chosen_size = data
 			_lobby_sync()
@@ -708,6 +1060,20 @@ func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos
 				Battle.side_nation[1 - row] = Battle.side_nation[row]   # zamiana stron
 			Battle.side_nation[row] = nat
 			_lobby_sync()
+		"grande":
+			# bitwa pokazowa: gracz dowodzi Francją i ma każdą z jej jednostek
+			title = false
+			sub = ""
+			Battle.chosen_scenario = "Grande Armée"
+			if int(Battle.side_nation[0]) != 0:
+				Battle.side_nation = [0, int(Battle.side_nation[0])]
+			if battle.can_start_in_place():
+				battle.menu_open = false
+			else:
+				battle.restart_game()
+		"naval":
+			# osobny tryb: bitwa morska (własna scena; Esc wraca do menu głównego)
+			get_tree().change_scene_to_file("res://scenes/naval.tscn")
 		"quit":
 			get_tree().quit()
 		"card":
@@ -718,9 +1084,26 @@ func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos
 				if sel.has(r):
 					sel.erase(r)
 				else:
-					sel.append(r)
+					# Shift: zaznacza też wszystkie karty między kliknietą a ostatnio klikniętą (albo najbliższą zaznaczoną)
+					var order: Array[Regiment] = []
+					for h in _hits:
+						if h[1] == "card":
+							order.append(h[2])
+					var to := order.find(r)
+					var from := order.find(_card_anchor) if is_instance_valid(_card_anchor) and sel.has(_card_anchor) else -1
+					if from < 0:
+						for i in order.size():
+							if sel.has(order[i]) and (from < 0 or absi(i - to) < absi(from - to)):
+								from = i
+					if from < 0 or to < 0:
+						sel.append(r)
+					else:
+						for i in range(mini(from, to), maxi(from, to) + 1):
+							if not sel.has(order[i]):
+								sel.append(order[i])
 			else:
 				sel.append(r)
+			_card_anchor = r
 			battle._set_selection(sel)
 			if dbl:
 				battle._focus_selected()
@@ -740,8 +1123,6 @@ func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos
 			battle.toggle_wedge()
 		"ammo":
 			battle.cycle_ammo()
-		"fire_will":
-			battle.toggle_fire_at_will()
 		"pace":
 			battle.toggle_pace()
 		"form_army":
@@ -775,7 +1156,7 @@ func _do(action: String, data: Variant, button: int, shift: bool, dbl: bool, pos
 # ================================================================== górny pasek
 
 func _draw_top_bar() -> void:
-	var vs := size
+	var vs := _vs
 	var bar := Rect2(0, 0, vs.x, TOP_H)
 	draw_rect(bar, BG)
 	draw_line(Vector2(0, TOP_H), Vector2(vs.x, TOP_H), GOLD_DIM, 1.5)
@@ -783,9 +1164,10 @@ func _draw_top_bar() -> void:
 
 	var x := 8.0
 	_button(Rect2(x, 8, 70, 28), "MENU", "menu")
+	_tip(Rect2(x, 8, 70, 28), "Menu: controls, statistics, settings (Esc / F1)")
 	x += 80.0
 	# czas i prędkość
-	var secs := int(battle.sim_time)
+	var secs := int(battle.clock_time)
 	_text("%02d:%02d" % [secs / 60, secs % 60], Vector2(x, 28), 16, CREAM, 0, false)
 	x += 58.0
 	if Net.active():
@@ -797,9 +1179,11 @@ func _draw_top_bar() -> void:
 		x += tag.size.x + 3.0
 	else:
 		_button(Rect2(x, 8, 30, 28), "II", "pause", null, battle.paused)
+		_tip(Rect2(x, 8, 30, 28), "Pause (P) - you can still give orders while paused")
 		x += 34.0
 		for sp in [1.0, 2.0, 4.0, 8.0]:
 			_button(Rect2(x, 8, 34, 28), "x%d" % int(sp), "speed", sp, not battle.paused and battle.time_scale == sp, true, 12)
+			_tip(Rect2(x, 8, 34, 28), "Game speed x%d  (+ / - to change)" % int(sp))
 			x += 37.0
 	x += 14.0
 	draw_line(Vector2(x, 8), Vector2(x, TOP_H - 8), GOLD_DIM, 1.0)
@@ -942,15 +1326,15 @@ func _draw_chat() -> void:
 	var log: Array = Net.inst.chat_log
 	var typing := chat_open()
 	var x := 16.0
-	var y := size.y - 232.0
+	var y := _vs.y - 232.0
 	if typing:
 		var r := Rect2(x, y - 4, 420, 30)
 		draw_rect(r.grow(2), Color(0, 0, 0, 0.75))
 		draw_rect(r.grow(2), GOLD_DIM, false, 1.0)
 		var tag := "[ALLIES]" if _chat_team else "[ALL]"
 		_text(tag, Vector2(x + 6, y + 16), 12, GOLD if not _chat_team else Color(0.6, 0.9, 0.6), 0, false)
-		_chat_edit.position = Vector2(x + 72, y - 4)
-		_chat_edit.size = Vector2(346, 30)
+		_chat_edit.position = Vector2(x + 72, y - 4) * ui_s
+		_chat_edit.size = Vector2(346, 30) * ui_s
 		y -= 10.0
 	var now := Time.get_ticks_msec()
 	var shown := 0
@@ -963,7 +1347,7 @@ func _draw_chat() -> void:
 		if a <= 0.0:
 			continue
 		var team: int = m[3]
-		var nc: Color = Battle.TEAM_COLORS[Battle.nation(team)].lightened(0.35)
+		var nc: Color = GameSettings.team_color(team, Battle.TEAM_COLORS[Battle.nation(team)]).lightened(0.35)
 		var head := ("(allies) " if m[4] else "") + str(m[1]) + ":"
 		var line := Rect2(x - 4, y - 20, 430, 22)
 		draw_rect(line, Color(0, 0, 0, 0.5 * a))
@@ -974,19 +1358,56 @@ func _draw_chat() -> void:
 
 
 func _draw_messages() -> void:
+	## Komunikaty po lewej pod górnym paskiem (nie zasłaniają panelu samouczka ani napisu pauzy).
+	## Komunikat z pułkiem (m[2]) można kliknąć - kamera skacze do tego pułku.
 	var now := Time.get_ticks_msec() / 1000.0
-	var y := TOP_H + 12.0
+	var y := TOP_H + 10.0
+	var x := 10.0
+	var mouse := _mouse()
 	for m in battle.messages:
 		var age: float = now - float(m[1])
 		if age > 7.0:
 			continue
 		var a := clampf(7.0 - age, 0.0, 1.0)
-		var w := _tw(m[0], 14) + 30.0
-		var r := Rect2(size.x * 0.5 - w * 0.5, y, w, 26)
-		draw_rect(r, Color(BG, 0.85 * a))
-		draw_rect(r, Color(GOLD_DIM, a), false, 1.0)
-		_text(m[0], Vector2(size.x * 0.5, y + 18), 14, Color(CREAM, a), 1, false)
-		y += 30.0
+		var txt: String = m[0]
+		var reg: Regiment = null
+		if (m as Array).size() > 2 and m[2] is Regiment and is_instance_valid(m[2]) and not (m[2] as Regiment).dead:
+			reg = m[2]
+		var w := minf(_tw(txt, 14) + 24.0 + (22.0 if reg != null else 0.0), _vs.x * 0.42)
+		var r := Rect2(x, y, w, 24)
+		var hov := reg != null and r.has_point(mouse)
+		draw_rect(r, Color(BG3 if hov else BG, 0.85 * a))
+		draw_rect(r, Color(GOLD if hov else GOLD_DIM, a), false, 1.0)
+		_text(_fit(txt, 14, w - 20.0 - (22.0 if reg != null else 0.0)), Vector2(x + 10.0, y + 17), 14, Color(CREAM, a), 0, false)
+		if reg != null:
+			# znaczek "skocz do": mały celownik po prawej
+			var c := Vector2(r.end.x - 13.0, r.get_center().y)
+			draw_arc(c, 5.0, 0.0, TAU, 16, Color(GOLD, a), 1.2)
+			draw_line(c - Vector2(8, 0), c + Vector2(8, 0), Color(GOLD, a * 0.8), 1.0)
+			draw_line(c - Vector2(0, 8), c + Vector2(0, 8), Color(GOLD, a * 0.8), 1.0)
+			_hits.append([r, "msg_reg", reg])
+			_blockers.append(r)
+			_tip(r, "Click to look at %s" % reg.reg_name)
+		y += 28.0
+
+
+func _draw_pause_banner() -> void:
+	## Wyraźny napis, gdy symulacja stoi (P) - rozkazy można wydawać także w czasie pauzy.
+	if not battle.paused or battle.menu_open or battle.result_text != "":
+		return
+	var t := Time.get_ticks_msec() / 1000.0
+	var y := TOP_H + 10.0
+	var tut = battle.tutorial
+	if tut != null and not tut.finished and tut.step >= 0:
+		y = 54.0 + 206.0 + 8.0
+	var w := 300.0
+	var r := Rect2(_vs.x * 0.5 - w * 0.5, y, w, 46)
+	var pulse := 0.75 + 0.25 * sin(t * 3.0)
+	draw_rect(Rect2(r.position + Vector2(2, 3), r.size), Color(0, 0, 0, 0.4))
+	draw_rect(r, Color(BG, 0.92))
+	draw_rect(r, Color(GOLD, pulse), false, 1.5)
+	_text("PAUSED", Vector2(r.get_center().x, r.position.y + 25), 20, Color(GOLD, pulse), 1)
+	_text("orders can still be given  -  P to resume", Vector2(r.get_center().x, r.end.y - 6), 11, DIM, 1, false)
 
 
 # ================================================================== minimapa
@@ -1054,12 +1475,15 @@ func _build_minimap() -> void:
 
 
 func _draw_minimap(xf: Transform2D) -> void:
-	var vs := size
+	var vs := _vs
 	var outer := Rect2(10, vs.y - MINI_H - 40, MINI_W + 12, MINI_H + 32)
 	_panel(outer, "MAP")
 	_mini_rect = Rect2(outer.position + Vector2(6, 28), Vector2(MINI_W, MINI_H))
 	draw_texture_rect(_minimap, _mini_rect, false)
 	var sc := _mini_rect.size / battle.map_size
+	var fogw: FogOfWar = battle.fog_war
+	if fogw != null and fogw.visible and fogw._tex != null:   # mgła wojny: to, czego wojska nie widzą, ciemniejsze
+		draw_texture_rect(fogw._tex, Rect2(_mini_rect.position, Vector2(fogw.gw, fogw.gh) * fogw.cell * sc), false, Color(fogw._col, 0.5))
 	for s in battle.settlements:
 		var p := _mini_rect.position + s.position * sc
 		var c := Battle.owner_color(s.faction)
@@ -1078,7 +1502,7 @@ func _draw_minimap(xf: Transform2D) -> void:
 			var a1 := _mini_rect.position + r.move_target * sc
 			draw_dashed_line(a0, a1, Color(1, 1, 0.7, 0.75), 1.0, 3.0)
 	for r in battle.regiments:
-		if r.s_pos.is_empty():
+		if r.s_pos.is_empty() or r.fog_a < 0.5:   # wrogów ukrytych we mgle wojny nie ma też na minimapie
 			continue
 		# pułk w kształcie i kierunku szyku, tam, gdzie faktycznie są ludzie (nie w celu marszu)
 		var p := _mini_rect.position + r.centroid() * sc
@@ -1090,7 +1514,7 @@ func _draw_minimap(xf: Transform2D) -> void:
 		if r.square:
 			fw = maxf(3.0, fw * 0.5)
 			dp = fw
-		draw_set_transform(p, r.facing, Vector2.ONE)
+		_xf_push(p, r.facing, Vector2.ONE)
 		if r.kind == "art":
 			draw_circle(Vector2.ZERO, 2.2, Color(0, 0, 0, col.a))
 			draw_circle(Vector2.ZERO, 1.5, col)
@@ -1104,7 +1528,7 @@ func _draw_minimap(xf: Transform2D) -> void:
 			draw_rect(Rect2(-dp * 0.5, -fw * 0.5, dp, fw), col)
 			if r.kind == "cav":
 				draw_line(Vector2(-dp * 0.5, -fw * 0.5), Vector2(dp * 0.5, fw * 0.5), Color(0, 0, 0, 0.6 * col.a), 0.8)   # znak jazdy: ukośna kreska
-		draw_set_transform(Vector2.ZERO)
+		_xf_pop()
 		# walka wręcz: pulsujący czerwony znacznik (rysowany raz, przy pułku gracza albo gdy walczą dwa obce)
 		if r.state == Regiment.State.MELEE and (r.team == 0 or r.melee_enemies.is_empty() or r.melee_enemies[0].team != 0):
 			var mp := p
@@ -1116,7 +1540,7 @@ func _draw_minimap(xf: Transform2D) -> void:
 	# widok kamery
 	var inv := xf.affine_inverse()
 	var a := inv * Vector2.ZERO
-	var b := inv * vs
+	var b := inv * (vs * ui_s)   # róg ekranu w pikselach okna, nie HUD
 	var vr := Rect2(_mini_rect.position + a * sc, (b - a) * sc).intersection(_mini_rect)
 	draw_rect(vr, Color(1, 1, 1, 0.9), false, 1.0)
 	draw_rect(_mini_rect, GOLD_DIM, false, 1.0)
@@ -1129,8 +1553,8 @@ var _tut_portrait: Texture2D
 var _tut_portrait_tried := false
 
 
-func _draw_tutorial() -> void:
-	## Samouczek: panel generała (portret, kwestia, zadanie, przyciski) + znaczniki celów na polu bitwy.
+func _draw_tutorial_marks() -> void:
+	## Samouczek, część na mapie (piksele ekranu): obwódki wokół znaczników pułków i cele na polu bitwy.
 	var tut = battle.tutorial
 	if tut == null or tut.finished or tut.step < 0:
 		return
@@ -1144,10 +1568,11 @@ func _draw_tutorial() -> void:
 		draw_arc(cp, 30.0 + pulse * 6.0, 0.0, TAU, 40, Color(GOLD, 0.9), 2.5)
 		draw_arc(cp, 36.0 + pulse * 6.0, 0.0, TAU, 40, Color(0, 0, 0, 0.5), 1.0)
 	# cele na polu: pierścień na ziemi, strzałka nad nim i podpis; poza ekranem - strzałka przy krawędzi
-	var vs := get_viewport_rect().size
+	var vs := size   # piksele ekranu
+	var k := ui_s
 	for m in tut.markers:
 		var sp := battle.world_to_screen(m[0])
-		var inside := Rect2(Vector2(40, 90), vs - Vector2(80, 300)).has_point(sp)
+		var inside := Rect2(Vector2(40, 90) * k, vs - Vector2(80, 300) * k).has_point(sp)
 		if inside:
 			var rr := 22.0 + pulse * 5.0
 			draw_arc(sp, rr, 0.0, TAU, 40, Color(0, 0, 0, 0.55), 5.0)
@@ -1159,10 +1584,18 @@ func _draw_tutorial() -> void:
 		else:
 			var c := vs * 0.5
 			var d := (sp - c).normalized()
-			var edge := c + d * minf((vs.x * 0.5 - 60.0) / maxf(absf(d.x), 0.001), (vs.y * 0.5 - 150.0) / maxf(absf(d.y), 0.001))
+			var edge := c + d * minf((vs.x * 0.5 - 60.0 * k) / maxf(absf(d.x), 0.001), (vs.y * 0.5 - 150.0 * k) / maxf(absf(d.y), 0.001))
 			var n := d.orthogonal()
 			draw_colored_polygon(PackedVector2Array([edge + d * 18.0, edge - d * 8.0 + n * 12.0, edge - d * 8.0 - n * 12.0]), Color(1.0, 0.86, 0.35))
 			_text(String(m[1]), edge - d * 30.0, 12, CREAM, 1)
+
+
+func _draw_tutorial() -> void:
+	## Samouczek: panel generała (portret, kwestia, zadanie, przyciski) - w HUD.
+	var tut = battle.tutorial
+	if tut == null or tut.finished or tut.step < 0:
+		return
+	var vs := _vs
 	# panel generała u góry ekranu
 	var w := minf(780.0, vs.x - 560.0)
 	var st: Array = tut.cur()
@@ -1272,9 +1705,13 @@ func _draw_cover(tex: Texture2D, box: Rect2, mod := Color.WHITE) -> void:
 
 func _draw_cards() -> void:
 	## Dolny pasek: armie (grupy pułków) z pionowymi sztandarami; pułki bez armii w "Reserve".
-	var vs := size
+	## Gdy kart jest za dużo (najwęższa karta 22 px), pasek się przewija: kółko myszy nad paskiem lub strzałki.
+	var vs := _vs
+	card_rects.clear()
 	var groups := battle.army_groups()
 	if groups.is_empty():
+		_card_scroll_max = 0
+		_card_strip = Rect2()
 		return
 	var count := 0
 	for g in groups:
@@ -1283,27 +1720,63 @@ func _draw_cards() -> void:
 	var right := vs.x - SIDE_W - 20.0
 	var avail := right - left - 16.0 - (groups.size() - 1) * ARMY_GAP
 	var bw := clampf(avail / count - BANNER_GAP, 22.0, BANNER.x)
-	var total := 16.0 + (groups.size() - 1) * ARMY_GAP
+	var first := 0
+	var last := count       # zakres widocznych kart [first, last)
+	const ARR := 18.0       # szerokość strzałki przewijania
+	_card_scroll_max = 0
+	if (bw + BANNER_GAP) * count - BANNER_GAP > avail + 0.5:
+		var fit := maxi(1, int((avail - ARR * 2.0 + BANNER_GAP) / (bw + BANNER_GAP)))
+		_card_scroll_max = maxi(0, count - fit)
+		_card_scroll = clampi(_card_scroll, 0, _card_scroll_max)
+		first = _card_scroll
+		last = first + fit
+	else:
+		_card_scroll = 0
+	# szerokość paska z widocznych kart
+	var total := 16.0
+	var k := 0
+	var groups_shown := 0
 	for g in groups:
-		total += ((g[1] as Array).size() + (1 if g[0] >= 0 else 0)) * (bw + BANNER_GAP) - BANNER_GAP
+		var nc := (g[1] as Array).size() + (1 if g[0] >= 0 else 0)
+		var vis := mini(k + nc, last) - maxi(k, first)
+		if vis > 0:
+			total += vis * (bw + BANNER_GAP) - BANNER_GAP
+			groups_shown += 1
+		k += nc
+	total += maxi(groups_shown - 1, 0) * ARMY_GAP
+	if _card_scroll_max > 0:
+		total += ARR * 2.0
 	var strip := Rect2(left + (right - left - total) * 0.5, vs.y - BANNER.y - 46.0, total, BANNER.y + 40.0)
+	_card_strip = strip
 	_paper_panel(strip)
-	# ciemna drewniana listwa za kartami (karty wyglądają jak wsunięte w stojak)
-	var band := Rect2(strip.position.x + 5.0, strip.position.y + 26.0 + BANNER.y * 0.30, strip.size.x - 10.0, BANNER.y * 0.34)
+	# ciemna drewniana listwa za dolną częścią kart (karty wyglądają jak wsunięte w stojak)
+	var band_y := strip.position.y + 26.0 + BANNER.y * 0.60   # listwa na dole paska, pod portretami
+	var band := Rect2(strip.position.x + 5.0, band_y, strip.size.x - 10.0, strip.end.y - 5.0 - band_y)
 	draw_rect(band, Color(0.33, 0.23, 0.14))
-	for k in 5:
-		var gy := band.position.y + band.size.y * (0.12 + 0.19 * k)
-		draw_line(Vector2(band.position.x, gy), Vector2(band.end.x, gy), Color(0.26, 0.18, 0.10, 0.55) if k % 2 == 0 else Color(0.42, 0.30, 0.18, 0.5), 1.0)
+	for kk in 5:
+		var gy := band.position.y + band.size.y * (0.12 + 0.19 * kk)
+		draw_line(Vector2(band.position.x, gy), Vector2(band.end.x, gy), Color(0.26, 0.18, 0.10, 0.55) if kk % 2 == 0 else Color(0.42, 0.30, 0.18, 0.5), 1.0)
 	draw_rect(band, FRAME_DK, false, 1.0)
 	var x := strip.position.x + 8.0
+	if _card_scroll_max > 0:
+		_scroll_arrow(Rect2(strip.position.x + 4.0, strip.position.y + 26.0, ARR - 2.0, BANNER.y * 0.6), -1, _card_scroll > 0)
+		_scroll_arrow(Rect2(strip.end.x - ARR - 2.0, strip.position.y + 26.0, ARR - 2.0, BANNER.y * 0.6), 1, _card_scroll < _card_scroll_max)
+		x += ARR
+		_tip(strip, "%d regiments - scroll with the mouse wheel" % count)
 	var t := Time.get_ticks_msec() / 1000.0
-	var mouse := get_local_mouse_position()
+	var mouse := _mouse()
 	var tip_r: Regiment = null
 	var tip_at := Vector2.ZERO
+	k = 0
 	for g in groups:
 		var units: Array = g[1]
-		var cards := units.size() + (1 if g[0] >= 0 else 0)
-		var gw := cards * (bw + BANNER_GAP) - BANNER_GAP
+		var nc := units.size() + (1 if g[0] >= 0 else 0)
+		var g0 := k
+		k += nc
+		var vis := mini(g0 + nc, last) - maxi(g0, first)
+		if vis <= 0:
+			continue
+		var gw := vis * (bw + BANNER_GAP) - BANNER_GAP
 		var head := Rect2(x, strip.position.y + 5.0, gw, 17.0)
 		var men := 0
 		var any_sel := false
@@ -1311,43 +1784,67 @@ func _draw_cards() -> void:
 			men += r.alive_count()
 			any_sel = any_sel or r.selected
 		var hov := head.has_point(mouse)
+		var acol: Color = battle.army_color(g[0])   # barwa armii: tylko paski (pod nagłówkiem i u góry kart)
+		var head_ink := INK
 		if hov or any_sel:
 			draw_rect(head, Color(INK, 0.14 if hov else 0.08))
-		if g[0] >= 0:
-			draw_rect(Rect2(head.position, Vector2(3, head.size.y)), Color(0.58, 0.14, 0.10) if any_sel else FRAME_GOLD)
+		if acol.a > 0.0:
+			var bar := Rect2(head.position.x, head.end.y - 4.0, head.size.x, 4.0)
+			draw_rect(bar.grow(1.0), Color(FRAME_DK, 0.8))
+			draw_rect(bar, acol)
 		draw_line(Vector2(head.position.x, head.end.y), head.end, Color(INK, 0.35), 1.0)
 		var label: String = battle.army_name(g[0])
-		_text(_fit(label.to_upper(), 11, gw - 30.0), head.position + Vector2(6, 13.0), 11, INK, 0, false)
+		_text(_fit(label.to_upper(), 11, gw - 30.0), head.position + Vector2(6, 13.0), 11, head_ink, 0, false)
 		if gw > 70.0:
-			_text("%d" % men, head.end - Vector2(4, 4.0), 11, INK, 2, false)
+			_text("%d" % men, head.end - Vector2(4, 4.0), 11, head_ink, 2, false)
 		_hits.append([head, "army", g[0]])
+		var idx := g0
 		if g[0] >= 0:
-			var gr := Rect2(Vector2(x, strip.position.y + 26.0 - (5.0 if any_sel else 0.0)), Vector2(bw, BANNER.y))
-			_draw_general(g[0], gr, any_sel)
-			_hits.append([gr, "army", g[0]])
-			x += bw + BANNER_GAP
+			if idx >= first and idx < last:
+				var gr := Rect2(Vector2(x, strip.position.y + 26.0 - (5.0 if any_sel else 0.0)), Vector2(bw, BANNER.y))
+				_draw_general(g[0], gr, any_sel, acol)
+				_hits.append([gr, "army", g[0]])
+				x += bw + BANNER_GAP
+			idx += 1
 		for r in units:
-			var rect := Rect2(Vector2(x, strip.position.y + 26.0 - (5.0 if r.selected else 0.0)), Vector2(bw, BANNER.y))
-			_draw_banner(r, rect, t)
-			_hits.append([rect, "card", r])
-			if rect.has_point(mouse):
-				tip_r = r
-				tip_at = Vector2(rect.get_center().x, strip.position.y - 4.0)
-			x += bw + BANNER_GAP
+			if idx >= first and idx < last:
+				var rect := Rect2(Vector2(x, strip.position.y + 26.0 - (5.0 if r.selected else 0.0)), Vector2(bw, BANNER.y))
+				_draw_banner(r, rect, t, acol)
+				card_rects[r] = rect
+				_hits.append([rect, "card", r])
+				if rect.has_point(mouse):
+					tip_r = r
+					tip_at = Vector2(rect.get_center().x, strip.position.y - 4.0)
+				x += bw + BANNER_GAP
+			idx += 1
 		x += ARMY_GAP - BANNER_GAP
 	if tip_r != null:
-		_tooltip("%s  -  %s" % [tip_r.reg_name, tip_r.unit_type], tip_at)
+		var fat := tip_r.fatigue_name()
+		_tooltip("%s  -  %s%s" % [tip_r.reg_name, tip_r.unit_type, ("  -  " + fat) if fat != "" else ""], tip_at)
+
+
+func _scroll_arrow(r: Rect2, dir: int, enabled: bool) -> void:
+	## Strzałka przewijania paska kart (klik = o 3 karty).
+	var hov := enabled and r.has_point(_mouse())
+	draw_rect(r, Color(INK, 0.22 if hov else 0.10))
+	var c := r.get_center()
+	var col := Color(INK, 0.9 if enabled else 0.25)
+	draw_colored_polygon(PackedVector2Array([c + Vector2(5.0 * dir, 0), c + Vector2(-4.0 * dir, -8), c + Vector2(-4.0 * dir, 8)]), col)
+	if enabled:
+		_hits.append([r, "card_scroll", dir])
 
 
 # --- karty pułków na pergaminie: portret jak plama farby na papierze, granatowa tabliczka z liczbą ludzi,
-# po bokach wąskie słupki (zielony - ludzie, niebieski - morale), pod kartą karteczka ze stanem pułku
+# po bokach wąskie słupki (zielony - ludzie, złoty - morale), u góry kondycja (błękit) i amunicja, pod kartą stan pułku
 const STRIP_PAPER := Color(0.87, 0.79, 0.62)
-const PAPER_CARD := Color(0.95, 0.91, 0.79)
+const PAPER_CARD := Color(0.84, 0.78, 0.64)
 const FRAME_DK := Color(0.29, 0.20, 0.11)
 const FRAME_GOLD := Color(0.74, 0.60, 0.32)
 const NAVY := Color(0.11, 0.14, 0.28)
 const MEN_GREEN := Color(0.40, 0.62, 0.28)
-const MORALE_BLUE := Color(0.30, 0.48, 0.82)
+const MORALE_CARD := Color(0.86, 0.60, 0.10)   # morale na kartach: to samo złoto co w panelu i na znaczniku (ciemniejsze - na papierze)
+const STAMINA := Color(0.42, 0.74, 0.96)       # kondycja (zmęczenie): jasny błękit wszędzie
+const AMMO := Color(0.90, 0.88, 0.80)          # amunicja piechoty
 const INK_RED := Color(0.62, 0.10, 0.08)
 var _paper: Texture2D
 
@@ -1383,7 +1880,7 @@ func _paper_panel(r: Rect2) -> void:
 	_blockers.append(r)
 
 
-func _card_frame(rect: Rect2, sel: bool, hover: bool) -> Rect2:
+func _card_frame(rect: Rect2, sel: bool, hover: bool, acol := Color(0, 0, 0, 0)) -> Rect2:
 	## Ramka karty (ciemny brąz + złota kreska) z jasnym papierem w środku; zwraca pole na portret.
 	var side := 7.0 if rect.size.x >= 36.0 else 4.0
 	var card := Rect2(rect.position.x + side, rect.position.y + 4.0, rect.size.x - side * 2.0, rect.size.y - 30.0)
@@ -1393,6 +1890,9 @@ func _card_frame(rect: Rect2, sel: bool, hover: bool) -> Rect2:
 	draw_rect(card.grow(-3.0), FRAME_DK)
 	var pic := card.grow(-4.0)
 	draw_rect(pic, PAPER_CARD.lightened(0.06) if hover or sel else PAPER_CARD)
+	if acol.a > 0.0:
+		draw_rect(Rect2(pic.position, Vector2(pic.size.x, 5.0)), acol)   # pasek w barwie armii u góry karty
+		draw_line(pic.position + Vector2(0, 5.0), pic.position + Vector2(pic.size.x, 5.0), Color(FRAME_DK, 0.8), 1.0)
 	return pic
 
 
@@ -1424,6 +1924,16 @@ func _plaque(rect: Rect2, label: String, sel: bool, warn := 0.0) -> void:
 	_text(label, Vector2(pl.get_center().x, pl.end.y - 7.0), 15 if rect.size.x > 40.0 else (12 if rect.size.x > 30.0 else 10), CREAM, 1, false)
 
 
+func _hbar(r: Rect2, frac: float, col: Color) -> void:
+	draw_rect(r.grow(0.75), Color(FRAME_DK, 0.85))
+	draw_rect(Rect2(r.position, Vector2(r.size.x * clampf(frac, 0.0, 1.0), r.size.y)), col)
+
+
+func _blown(r: Regiment) -> bool:
+	## Konie zdyszane po szarży (Regiment.is_blown - gdy jest dostępne).
+	return r.kind == "cav" and r.has_method("is_blown") and bool(r.call("is_blown"))
+
+
 func _pbar(r: Rect2, frac: float, col: Color) -> void:
 	draw_rect(r.grow(1.0), FRAME_DK)
 	draw_rect(r, Color(0.80, 0.73, 0.57))
@@ -1432,30 +1942,31 @@ func _pbar(r: Rect2, frac: float, col: Color) -> void:
 	draw_rect(Rect2(r.position.x, r.end.y - h, 1.0, h), col.lightened(0.3))
 
 
-func _draw_general(army_id: int, rect: Rect2, sel: bool) -> void:
+func _draw_general(army_id: int, rect: Rect2, sel: bool, acol := Color(0, 0, 0, 0)) -> void:
 	## Karta dowódcy armii: portret generała; klik zaznacza całą armię.
-	var hover := rect.has_point(get_local_mouse_position())
-	var pic := _card_frame(rect, sel, hover)
+	var hover := rect.has_point(_mouse())
+	var pic := _card_frame(rect, sel, hover, acol)
 	var tex := _unit_portrait("general", 0, army_id)
 	if tex != null:
-		_draw_portrait(tex, pic, 1.25, 0.05)
+		_draw_portrait(tex, pic, 1.1, 0.05)
 		_paper_fade(pic)
 	else:
 		_text("*", pic.get_center() + Vector2(0, 8), 22, INK, 1, false)
 	_plaque(rect, "GEN.", sel)
 
 
-func _draw_banner(r: Regiment, rect: Rect2, t: float) -> void:
+func _draw_banner(r: Regiment, rect: Rect2, t: float, acol := Color(0, 0, 0, 0)) -> void:
 	## Karta pułku w dolnym pasku: portret na papierze, tabliczka z liczbą ludzi, słupki ludzi i morale, stan pod kartą.
 	var routing := r.state == Regiment.State.ROUTING
-	var hover := rect.has_point(get_local_mouse_position())
+	var hover := rect.has_point(_mouse())
 	var cx := rect.get_center().x
 	var pulse := (0.5 + 0.5 * sin(t * 8.0)) if routing else 0.0
-	var pic := _card_frame(rect, r.selected, hover)
+	var pic := _card_frame(rect, r.selected, hover, acol)
 	var portrait := _unit_portrait(r.unit_key, r.team, r.reg_name.hash())
 	if portrait != null:
-		_draw_portrait(portrait, pic, 1.12, -0.05)   # zsunięty niżej - czapki nie ucinane
-		_paper_fade(pic)
+		draw_texture_rect(_card_art(portrait, "%s#%d" % [r.unit_key, portrait.get_instance_id()], pic.size), pic, false)
+		var br := clampf(pic.size.x * 0.30, 8.0, 13.0)
+		_glyph_badge(r.unit_key, Vector2(pic.get_center().x, rect.end.y - 37.0 - br - 0.5), br, r.color)   # nad tabliczką z liczbą ludzi
 	else:
 		var symw := minf(28.0, pic.size.x - 6.0)
 		var sym := Rect2(pic.get_center() - Vector2(symw * 0.5, symw * 0.32 + 8.0), Vector2(symw, symw * 0.64))
@@ -1463,11 +1974,16 @@ func _draw_banner(r: Regiment, rect: Rect2, t: float) -> void:
 		_unit_symbol(sym, r.kind, r.unit_key, INK)
 	if routing:
 		draw_rect(pic, Color(0.7, 0.1, 0.08, 0.15 + 0.25 * pulse))
-	# słupki przy krawędziach karty: ludzie (lewy, zielony) i morale (prawy, niebieski)
+	# słupki przy krawędziach karty: ludzie (lewy, zielony) i morale (prawy, złoty)
 	var bwid := 4.0 if rect.size.x >= 36.0 else 2.0
 	var bar := Rect2(rect.position.x + 1.0, rect.position.y + 12.0, bwid, rect.size.y - 50.0)
 	_pbar(bar, r.health_frac(), MEN_GREEN)
-	_pbar(Rect2(rect.end.x - 1.0 - bwid, bar.position.y, bwid, bar.size.y), r.morale / 100.0, MORALE_BLUE)
+	_pbar(Rect2(rect.end.x - 1.0 - bwid, bar.position.y, bwid, bar.size.y), r.morale / 100.0, MORALE_CARD)
+	# u góry portretu: kondycja i (piechota) amunicja - cienkie poziome paski
+	var hy := pic.position.y + (6.0 if acol.a > 0.0 else 1.0)
+	_hbar(Rect2(pic.position.x + 1.0, hy, pic.size.x - 2.0, 2.5), r.stamina / 100.0, STAMINA if r.stamina >= 25.0 else BAD)
+	if r.kind == "inf":
+		_hbar(Rect2(pic.position.x + 1.0, hy + 4.0, pic.size.x - 2.0, 2.5), r.ammo_frac(), AMMO.darkened(0.35) if r.ammo_frac() > 0.2 else BAD)
 	_plaque(rect, "%d" % r.alive_count(), r.selected, pulse * 0.8)
 	# stan pułku: karteczka pod kartą
 	var st := ""
@@ -1487,10 +2003,15 @@ func _draw_banner(r: Regiment, rect: Rect2, t: float) -> void:
 		_:
 			if r.square:
 				st = "square"
+			elif r.skirmish:
+				st = "skirmish"
 			elif r.fire_target != null:
 				st = "firing"
 			elif r.garrisoned:
 				st = "garrison"
+	if _blown(r):
+		st = "blown"
+		sc2 = INK_RED
 	if r.in_water_ratio > 0.2:
 		st = "water!"
 		sc2 = Color(0.10, 0.25, 0.55)
@@ -1512,6 +2033,64 @@ func _draw_banner(r: Regiment, rect: Rect2, t: float) -> void:
 		draw_circle(Vector2(cx, rect.end.y - 3.0), 3.0, INK_RED)
 
 
+const CARD_FIG_H := 0.84   # jaką część wysokości karty zajmuje cała postać (mniej = mniejszy, mniej przycięty portret)
+var _card_art_cache := {}
+var card_rects := {}   # pułk -> prostokąt jego karty w dolnym pasku (testy, zrzuty)
+
+
+func _card_art(tex: Texture2D, ck: String, size: Vector2) -> Texture2D:
+	## Portret przygotowany pod kartę: szerszy wycinek postaci (mniej przycięty), a brzegi nie są cięte prosto,
+	## tylko rozpływają się w papier nieregularnymi plamami jak akwarela (maska z szumu, inna dla każdej jednostki).
+	var w := maxi(8, roundi(size.x * 2.0))
+	var h := maxi(8, roundi(size.y * 2.0))
+	var key := "%s@%dx%d" % [ck, w, h]
+	if _card_art_cache.has(key):
+		return _card_art_cache[key]
+	var img: Image = tex.get_image().duplicate()
+	if img.is_compressed():
+		img.decompress()
+	img.clear_mipmaps()
+	img.convert(Image.FORMAT_RGBA8)
+	var ts := img.get_size()
+	var used := img.get_used_rect()
+	if used.size.x < 4:
+		used = Rect2i(Vector2i.ZERO, ts)
+	# skala od wysokości postaci: cała sylwetka zajmuje CARD_FIG_H wysokości karty (dawniej ok. 1.1 - głowa i tors)
+	var sc := float(h) * CARD_FIG_H / float(used.size.y)
+	var src_w := minf(float(w) / sc, float(ts.x))
+	var src_h := float(h) / sc
+	var sx := clampf(used.get_center().x - src_w * 0.5, 0.0, ts.x - src_w)
+	var sy := float(used.position.y) - src_h * 0.05   # miejsce nad czapką: postać siedzi niżej na karcie
+	var y0 := maxf(sy, 0.0)
+	var reg := Rect2i(roundi(sx), roundi(y0), roundi(src_w), roundi(minf(src_h - (y0 - sy), ts.y - y0)))
+	var out := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	if reg.size.x > 0 and reg.size.y > 0:
+		var sub := img.get_region(reg)
+		sub.resize(maxi(1, roundi(reg.size.x * sc)), maxi(1, roundi(reg.size.y * sc)), Image.INTERPOLATE_LANCZOS)
+		out.blit_rect(sub, Rect2i(Vector2i.ZERO, sub.get_size()), Vector2i(roundi((w - sub.get_width()) * 0.5), roundi((y0 - sy) * sc)))
+	# maska: odległość od brzegu (dół rozmywa się najdłużej - tam tabliczka) zaburzona szumem = postrzępione plamy
+	var noise := FastNoiseLite.new()
+	noise.seed = ck.get_slice("#", 0).hash()   # stały wzór plam dla danej jednostki
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.frequency = 2.6 / float(w)   # kilka dużych plam na szerokość karty, nie drobny szum
+	noise.fractal_octaves = 2
+	var fade := float(w) * 0.18   # węższy pas rozmycia: plamy nie zjadają postaci
+	for y in h:
+		for x in w:
+			var c := out.get_pixel(x, y)
+			if c.a <= 0.0:
+				continue
+			var d := minf(minf(float(x), float(w - 1 - x)), minf(float(y) * 2.5, float(h - 1 - y) * 0.45))
+			var n := noise.get_noise_2d(x, y)
+			var m := clampf((d / fade + n * 0.28 - 0.05) / 0.45, 0.0, 1.0)
+			c.a *= m * m * (3.0 - 2.0 * m)
+			out.set_pixel(x, y, c)
+	out.generate_mipmaps()
+	var res := ImageTexture.create_from_image(out)
+	_card_art_cache[key] = res
+	return res
+
+
 func _draw_portrait(tex: Texture2D, dst: Rect2, zoom := 1.12, anchor_y := 0.06, mod := Color.WHITE) -> void:
 	## Wypełnia prostokąt obrazkiem z zachowaniem proporcji; przybliżenie na głowę i tors.
 	var ts := tex.get_size()
@@ -1531,7 +2110,7 @@ func _draw_portrait(tex: Texture2D, dst: Rect2, zoom := 1.12, anchor_y := 0.06, 
 func _tooltip(s: String, at: Vector2) -> void:
 	var w := _tw(s, 12) + 16.0
 	var box := Rect2(at - Vector2(w * 0.5, 22), Vector2(w, 22))
-	box.position.x = clampf(box.position.x, 4.0, size.x - w - 4.0)
+	box.position.x = clampf(box.position.x, 4.0, _vs.x - w - 4.0)
 	draw_rect(box, Color(BG, 0.97))
 	draw_rect(box, GOLD_DIM, false, 1.0)
 	_text(s, Vector2(box.get_center().x, box.end.y - 7), 12, CREAM, 1, false)
@@ -1539,10 +2118,63 @@ func _tooltip(s: String, at: Vector2) -> void:
 
 # ================================================================== panel jednostki
 
+const TIP_MEN := "Men: soldiers still standing out of the regiment's full strength."
+const TIP_MORALE := "Morale: the will to fight. Losses, flanking and isolation lower it; at zero the regiment routs."
+const TIP_STAMINA := "Stamina: running, charging and melee tire the men. Tired regiments reload slower and break sooner - rest them."
+const TIP_AMMO := "Cartridges left. Out of ammunition, infantry can only fight with the bayonet."
+
+
+func _stat_row(p: Rect2, y: float, label: String, frac: float, col: Color, value: String, tip: String) -> void:
+	_text(label, Vector2(p.position.x + 12, y + 9), 12, DIM, 0, false)
+	_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), frac, col)
+	_text(value, Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
+	_tip(Rect2(p.position.x + 6, y - 4, SIDE_W - 12, 17), tip)
+
+
+func _stamina_col(v: float) -> Color:
+	return STAMINA if v >= 25.0 else BAD
+
+
+func _status_text(r: Regiment, long := true) -> String:
+	## Stan pułku dla panelu (long) i napisu nad pułkiem.
+	var st: String = STATE_NAMES[r.state]
+	if r.kind == "inf" and not r.officer_alive and r.state == Regiment.State.IDLE:
+		st = "Officer down - ragged fire" if long else "Officer down"   # dowódca poległ - ogień nieregularny
+	if r.state == Regiment.State.IDLE and r.fire_target != null:
+		st = "Firing"
+	elif r.state == Regiment.State.MOVING and r._in_column:
+		st = "Column march" if long else "Column"
+	elif r.is_limbering():
+		st = "Limbering up"
+	elif r.is_unlimbering():
+		st = "Unlimbering guns" if long else "Unlimbering"
+	elif r.kind == "art" and r.state == Regiment.State.MOVING and r.limber_u >= 1.0:
+		st = "On the move (limbered)" if long else "Limbered"
+	elif r.square and r.state == Regiment.State.IDLE:
+		st = "Square"
+	if r.skirmish and r.state != Regiment.State.ROUTING:
+		st += "  -  skirmish order" if long else " - skirmishing"
+	if _blown(r):
+		st += "  -  horses blown" if long else " - blown"
+	if r.garrisoned and r.state == Regiment.State.IDLE:
+		st += "  -  garrison"
+	if r.in_water_ratio > 0.2:
+		st += "  -  in water!"
+	if r.is_surrounded():
+		st += "  -  SURROUNDED"
+	elif r.is_flanked():
+		st += "  -  flanked"
+	elif long and r.fatigue_name() != "":
+		st += "  -  " + r.fatigue_name()
+	return st
+
+
 func _draw_unit_panel() -> void:
-	var vs := size
+	var vs := _vs
 	var sel := battle.selected
-	var h := 266.0 if sel.size() == 1 else 214.0   # pojedynczy pułk: miejsce na rząd przycisku ognia
+	var h := 212.0
+	if sel.size() == 1:
+		h = 276.0 if sel[0].kind == "inf" else 258.0
 	var p := Rect2(vs.x - SIDE_W - 10, vs.y - h - 10, SIDE_W, h)
 	if sel.size() == 1:
 		var r := sel[0]
@@ -1553,49 +2185,24 @@ func _draw_unit_panel() -> void:
 			var pr := Rect2(p.position + Vector2(12, 34), Vector2(54, 56))
 			draw_rect(pr.grow(2), r.color.darkened(0.2))
 			_draw_portrait(portrait, pr, 1.15, 0.06)
+			_glyph_badge(r.unit_key, pr.end - Vector2(3, 3), 10.0, r.color)
 		else:
 			var icon := Rect2(p.position + Vector2(12, 38), Vector2(56, 40))
 			draw_rect(icon, r.color.darkened(0.2))
-			var sym := Rect2(icon.position + Vector2(8, 8), Vector2(40, 24))
-			draw_rect(sym, Color(1, 1, 1, 0.9), false, 1.5)
-			_unit_symbol(sym, r.kind, r.unit_key, Color(1, 1, 1, 0.9))
+			_draw_glyph(_glyph_id(r.unit_key), icon.get_center(), 2.6, Color(1, 1, 1, 0.95))
 		_text(r.unit_type, Vector2(tx, p.position.y + 52), 15, CREAM, 0, false)
-		var st: String = STATE_NAMES[r.state]
-		if r.kind == "inf" and not r.officer_alive and r.state == Regiment.State.IDLE:
-			st = "Fire at will"
-		if r.state == Regiment.State.IDLE and r.fire_target != null:
-			st = "Firing"
-		elif r.state == Regiment.State.MOVING and r._in_column:
-			st = "Column march"
-		elif r.is_limbering():
-			st = "Limbering up"
-		elif r.is_unlimbering():
-			st = "Unlimbering guns"
-		elif r.kind == "art" and r.state == Regiment.State.MOVING and r.limber_u >= 1.0:
-			st = "On the move (limbered)"
-		if r.garrisoned and r.state == Regiment.State.IDLE:
-			st += "  -  garrison"
-		if r.is_surrounded():
-			st += "  -  SURROUNDED"
-		elif r.is_flanked():
-			st += "  -  flanked"
-		elif r.fatigue_name() != "":
-			st += "  -  " + r.fatigue_name()
-		_text(st, Vector2(tx, p.position.y + 72), 12, GOLD, 0, false)
+		_text(_fit(_status_text(r), 12, p.end.x - tx - 10.0), Vector2(tx, p.position.y + 72), 12, GOLD, 0, false)
 		var y := p.position.y + 96.0
-		_text("Men", Vector2(p.position.x + 12, y + 9), 12, DIM, 0, false)
-		_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), r.health_frac(), GOOD)
-		_text("%d / %d" % [r.alive_count(), r.initial_count], Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
-		y += 20.0
-		_text("Morale", Vector2(p.position.x + 12, y + 9), 12, DIM, 0, false)
-		_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), r.morale / 100.0, MORALE)
-		_text("%d%%" % int(r.morale), Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
-		y += 20.0
-		_text("Stamina", Vector2(p.position.x + 12, y + 9), 12, DIM, 0, false)
-		var sc := GOOD if r.stamina >= 55.0 else (MORALE if r.stamina >= 25.0 else BAD)
-		_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), r.stamina / 100.0, sc)
-		_text("%d%%" % int(r.stamina), Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
-		y += 26.0
+		_stat_row(p, y, "Men", r.health_frac(), GOOD, "%d / %d" % [r.alive_count(), r.initial_count], TIP_MEN)
+		y += 18.0
+		_stat_row(p, y, "Morale", r.morale / 100.0, MORALE, "%d%%" % int(r.morale), TIP_MORALE)
+		y += 18.0
+		_stat_row(p, y, "Stamina", r.stamina / 100.0, _stamina_col(r.stamina), "%d%%" % int(r.stamina), TIP_STAMINA)
+		if r.kind == "inf":
+			y += 18.0
+			var af := r.ammo_frac()
+			_stat_row(p, y, "Ammo", af, AMMO if af > 0.2 else BAD, "%d%%" % roundi(af * 100.0), TIP_AMMO)
+		y += 24.0
 		var t: Dictionary = Battle.UNIT_TYPES[r.unit_key]
 		_text("Terrain: %s" % Terrain.cell_name(battle.terrain.cell_at(r.center)), Vector2(p.position.x + 12, y), 12, CREAM, 0, false)
 		var upk := 0 if r.garrisoned else int(float(t["upkeep"]) * 60.0 * battle.upkeep_mult(r.team))
@@ -1604,73 +2211,75 @@ func _draw_unit_panel() -> void:
 		var rng := "melee only" if r.fire_range <= 0.0 else "%d paces" % int(r.fire_range / 10.0)
 		_text("Range: %s" % rng, Vector2(p.position.x + 12, y), 12, CREAM, 0, false)
 		_text("Melee x%.1f  Disc. x%.1f" % [r.melee_skill, r.discipline], Vector2(p.end.x - 12, y), 12, CREAM, 2, false)
+		_tip(Rect2(p.end.x - 170, y - 13, 160, 17), "Melee skill and discipline (resistance to panic) compared with ordinary line infantry.")
 	else:
 		_panel(p, "%d REGIMENTS SELECTED" % sel.size())
 		var men := 0
 		var cap := 0
 		var hsum := 0.0
 		var mor := 0.0
+		var sta := 0.0
 		for r in sel:
 			men += r.alive_count()
 			cap += r.initial_count
 			hsum += r.health_frac() * r.initial_count
 			mor += r.morale
-		var y := p.position.y + 48.0
-		_text("Men", Vector2(p.position.x + 12, y + 9), 12, DIM, 0, false)
-		_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), hsum / maxf(1.0, cap), GOOD)
-		_text("%d" % men, Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
-		y += 20.0
-		_text("Morale", Vector2(p.position.x + 12, y + 9), 12, DIM, 0, false)
-		_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), mor / sel.size() / 100.0, MORALE)
-		_text("%d%%" % int(mor / sel.size()), Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
-		y += 30.0
+			sta += r.stamina
+		var y := p.position.y + 46.0
+		_stat_row(p, y, "Men", hsum / maxf(1.0, cap), GOOD, "%d" % men, TIP_MEN)
+		y += 18.0
+		_stat_row(p, y, "Morale", mor / sel.size() / 100.0, MORALE, "%d%%" % int(mor / sel.size()), TIP_MORALE)
+		y += 18.0
+		_stat_row(p, y, "Stamina", sta / sel.size() / 100.0, _stamina_col(sta / sel.size()), "%d%%" % int(sta / sel.size()), TIP_STAMINA)
+		y += 26.0
 		var x := p.position.x + 12.0
 		for r in sel:
 			if x > p.end.x - 34:
 				break
-			var ic := Rect2(x, y, 26, 20)
+			var ic := Rect2(x, y, 26, 22)
 			draw_rect(ic, r.color.darkened(0.2))
-			_unit_symbol(ic.grow(-4), r.kind, r.unit_key, Color(1, 1, 1, 0.9))
+			_draw_glyph(_glyph_id(r.unit_key), ic.get_center(), 1.8, Color(1, 1, 1, 0.95))
+			_tip(ic, "%s - %s" % [r.reg_name, r.unit_type])
 			x += 30.0
 	var by := p.end.y - 40.0
 	var in_army := false
 	for r in sel:
 		in_army = in_army or r.army_id >= 0
-	# górny rząd przycisków: armia i tryb ognia, szerokości dzielone po równo
-	var upper: Array = []
-	if sel.size() > 1:
-		upper.append(["Form army (G)", "form_army", false])
-	if in_army and sel.size() > 1:
-		upper.append(["Leave army (U)", "leave_army", false])
-	var all_slow := true
-	for r in sel:
-		all_slow = all_slow and r.slow_pace
-	upper.append(["»  Slow (X)" if all_slow else "»»  March (X)", "pace", all_slow])
-	var inf_sel := false
-	var fmode := 0
-	for r in sel:
-		if r.kind == "inf":
-			inf_sel = true
-			fmode = maxi(fmode, r.fire_mode)
-	if inf_sel:
-		upper.append(["%s (T)" % Regiment.FIRE_MODE_NAMES[fmode], "fire_will", fmode != Regiment.FIRE_MELEE])
-	for r in sel:
-		if r.kind == "art":
-			upper.append(["Ammo: %s (B)" % Regiment.AMMO_NAMES[r.ammo], "ammo", r.ammo != 0])
-			break
-	if not upper.is_empty():
-		var uw := (SIDE_W - 24.0 - 6.0 * (upper.size() - 1)) / upper.size()
-		for k in upper.size():
-			_button(Rect2(p.position.x + 12 + k * (uw + 6.0), by - 34, uw, 28), upper[k][0], upper[k][1], null, upper[k][2], true, 12 if upper.size() > 2 else 13)
-	_button(Rect2(p.position.x + 12, by, 90, 28), "Halt (H)", "halt")
 	var any_inf := false
 	var all_sq := true
+	var all_sk := true
 	for r in sel:
 		if r.kind == "inf":
 			any_inf = true
 			all_sq = all_sq and r.square
+			all_sk = all_sk and r.skirmish
+	# górny rząd przycisków: armia, tempo, tyraliera, amunicja - szerokości dzielone po równo
+	var upper: Array = []
+	if sel.size() > 1:
+		upper.append(["Form army (G)", "form_army", false, "Group the selected regiments into an army under one general (G)."])
+	if in_army and sel.size() > 1:
+		upper.append(["Leave army (U)", "leave_army", false, "Take the selected regiments out of their army (U)."])
+	var all_slow := true
+	for r in sel:
+		all_slow = all_slow and r.slow_pace
+	upper.append(["»  Slow (X)" if all_slow else "»»  March (X)", "pace", all_slow, "March pace (X): quick march tires the men, slow march keeps them fresh."])
+	if any_inf and battle.has_method("toggle_skirmish"):
+		upper.append(["Close order" if all_sk else "Skirmish (K)", "skirmish", all_sk, "Skirmish order (K): loose line - harder to hit, but weak in melee and against cavalry."])
+	for r in sel:
+		if r.kind == "art":
+			upper.append(["Ammo: %s (B)" % Regiment.AMMO_NAMES[r.ammo], "ammo", r.ammo != 0, "Artillery ammunition (B): auto, round shot, shell, canister (short range, deadly)."])
+			break
+	if not upper.is_empty():
+		var uw := (SIDE_W - 24.0 - 6.0 * (upper.size() - 1)) / upper.size()
+		for k in upper.size():
+			var ur := Rect2(p.position.x + 12 + k * (uw + 6.0), by - 34, uw, 28)
+			_button(ur, upper[k][0], upper[k][1], null, upper[k][2], true, 12 if upper.size() > 2 else 13)
+			_tip(ur, upper[k][3])
+	_button(Rect2(p.position.x + 12, by, 90, 28), "Halt (H)", "halt")
+	_tip(Rect2(p.position.x + 12, by, 90, 28), "Halt (H): stop where you stand.")
 	if any_inf:
 		_button(Rect2(p.position.x + 110, by, 120, 28), "Break square" if all_sq else "Square (Q)", "square", null, all_sq)
+		_tip(Rect2(p.position.x + 110, by, 120, 28), "Square (Q): safe against cavalry, an easy target for guns and muskets.")
 	var any_cav := false
 	var all_w := true
 	for r in sel:
@@ -1678,15 +2287,66 @@ func _draw_unit_panel() -> void:
 			any_cav = true
 			all_w = all_w and r.wedge
 	if any_cav:
-		_button(Rect2(p.position.x + (238.0 if any_inf else 110.0), by, 110, 28), "Line" if all_w else "Wedge (V)", "wedge", null, all_w)
+		var wr := Rect2(p.position.x + (238.0 if any_inf else 110.0), by, 110, 28)
+		_button(wr, "Line" if all_w else "Wedge (V)", "wedge", null, all_w)
+		_tip(wr, "Wedge (V): a narrow, hard-hitting charge formation. Line covers more front.")
 	_button(Rect2(p.end.x - 80, by, 68, 28), "Close", "close")
+
+
+func _morale_band(m: float) -> String:
+	if m >= 75.0:
+		return "Steady"
+	if m >= 50.0:
+		return "Holding"
+	if m >= 25.0:
+		return "Shaken"
+	return "Wavering"
+
+
+func show_enemy_info(reg: Regiment) -> void:
+	## Podgląd wrogiego pułku (tylko do odczytu): nazwa, przybliżona liczba ludzi, morale opisowo.
+	_enemy_info = reg
+
+
+func clear_enemy_info() -> void:
+	_enemy_info = null
+
+
+func _draw_enemy_panel() -> void:
+	var r := _enemy_info
+	if not is_instance_valid(r) or r.dead or r.alive_count() <= 0 or r.fog_a < 0.5:   # zniknął we mgle wojny
+		_enemy_info = null
+		return
+	var h := 150.0
+	var p := Rect2(_vs.x - SIDE_W - 10, _vs.y - h - 10, SIDE_W, h)
+	_panel(p, r.reg_name.to_upper())
+	_button(Rect2(p.end.x - 30, p.position.y + 3, 22, 20), "x", "enemy_close")
+	var ic := Rect2(p.position + Vector2(12, 36), Vector2(56, 44))
+	draw_rect(ic, r.color.darkened(0.2))
+	draw_rect(ic, GOLD_DIM, false, 1.0)
+	_draw_glyph(_glyph_id(r.unit_key), ic.get_center(), 2.4, Color(1, 1, 1, 0.95))
+	var tx := p.position.x + 80.0
+	var who := "Enemy" if r.team != 0 else "Allied"
+	_text("%s  -  %s" % [r.unit_type, Battle.NATIONS[Battle.nation(clampi(r.team, 0, 1))]], Vector2(tx, p.position.y + 50), 14, CREAM, 0, false)
+	_text("%s regiment  -  %s" % [who, STATE_NAMES[r.state]], Vector2(tx, p.position.y + 70), 12, BAD if r.team != 0 else GOOD, 0, false)
+	var n := r.alive_count()
+	var approx := n if n < 20 else int(round(n / 10.0)) * 10
+	var y := p.position.y + 100.0
+	_text("Men", Vector2(p.position.x + 12, y), 12, DIM, 0, false)
+	_text(("about %d" % approx) if n >= 20 else "a handful", Vector2(p.position.x + 80, y), 13, CREAM, 0, false)
+	_tip(Rect2(p.position.x + 6, y - 13, SIDE_W - 12, 17), "Your scouts can only estimate the enemy's strength.")
+	y += 22.0
+	var band := _morale_band(r.morale) if r.state != Regiment.State.ROUTING else "Routing!"
+	_text("Morale", Vector2(p.position.x + 12, y), 12, DIM, 0, false)
+	_text(band, Vector2(p.position.x + 80, y), 13, MORALE if band in ["Steady", "Holding"] else BAD, 0, false)
+	_tip(Rect2(p.position.x + 6, y - 13, SIDE_W - 12, 17), "How steady the enemy looks: Steady, Holding, Shaken, Wavering.")
 
 
 # ================================================================== panel osady i rekrutacji
 
 func _draw_settlement_panel() -> void:
 	var s := battle.selected_settlement
-	var vs := size
+	var vs := _vs
 	var units: Array = s.allowed_units() if s.faction == 0 else []
 	# długa lista (Francja: 39 jednostek) - zakładki według rangi oddziału
 	var tabs: Array = []
@@ -1743,15 +2403,16 @@ func _draw_settlement_panel() -> void:
 		var t: Dictionary = Battle.UNIT_TYPES[key]
 		var r := Rect2(p.position.x + 10, y, SIDE_W - 20, 32)
 		var ok := battle.can_recruit(s, key)
-		var hover := r.has_point(get_local_mouse_position()) and ok
+		var hover := r.has_point(_mouse()) and ok
 		if r.has_point(_mouse()):
 			tip_key = key
 			tip_rect = r
 		draw_rect(r, BG3 if hover else BG2)
 		draw_rect(r, GOLD if hover else Color(1, 1, 1, 0.08), false, 1.0)
-		var sym := Rect2(r.position + Vector2(6, 8), Vector2(26, 16))
+		var sym := Rect2(r.position + Vector2(5, 4), Vector2(28, 24))
 		draw_rect(sym, Battle.owner_color(0).darkened(0.2))
-		_unit_symbol(sym, t["kind"], key, Color(1, 1, 1, 0.9))
+		draw_rect(sym, GOLD_DIM, false, 1.0)
+		_draw_glyph(_glyph_id(key), sym.get_center(), 1.9, Color(1, 1, 1, 0.95))
 		var tc := CREAM if ok else Color(0.5, 0.5, 0.5)
 		var nm := "%s  (%d)" % [t["name"], Regiment.men_count(t)]
 		var nsz := 13 if _tw(nm, 13) <= r.size.x - 106 else 11
@@ -1787,7 +2448,7 @@ func _recruit_tip(key: String, row: Rect2) -> void:
 	var t: Dictionary = Battle.UNIT_TYPES[key]
 	var w := 300.0
 	var hh := 208.0
-	var box := Rect2(row.position.x - w - 14, clampf(row.position.y - 80, 10, size.y - hh - 10), w, hh)
+	var box := Rect2(row.position.x - w - 14, clampf(row.position.y - 80, 10, _vs.y - hh - 10), w, hh)
 	draw_rect(box, Color(0.06, 0.05, 0.04, 0.94))
 	draw_rect(box, GOLD_DIM, false, 1.0)
 	var tex := _unit_portrait(key, 0, 0)
@@ -1795,6 +2456,7 @@ func _recruit_tip(key: String, row: Rect2) -> void:
 	if tex != null:
 		_draw_portrait(tex, pic, 1.25, 0.05)
 	draw_rect(pic, GOLD_DIM, false, 1.0)
+	_glyph_badge(key, pic.end - Vector2(4, 4), 12.0, Battle.owner_color(0))
 	var x := box.position.x + 116
 	_text(str(t["name"]), Vector2(x, box.position.y + 26), 14, GOLD, 0, false)
 	var lines := [
@@ -1828,7 +2490,7 @@ var _bg_start := -1
 func _draw_backdrop(dim: float) -> void:
 	## Tło ekranów menu / końca bitwy: obrazy bitew z assets/ui/menu_bg_*.jpg, przenikające się
 	## z powolnym przybliżaniem. Kolejność losowa przy każdym uruchomieniu gry.
-	var vs := size
+	var vs := _vs
 	if _bg_list.is_empty():
 		for i in range(1, 13):
 			var t := _ui_tex("menu_bg_%d.jpg" % i)
@@ -1884,7 +2546,7 @@ const TITLE_TIPS := [
 
 
 func _draw_title() -> void:
-	var vs := size
+	var vs := _vs
 	var t := Time.get_ticks_msec() / 1000.0
 	_draw_backdrop(0.12)
 	# lewa kolumna przyciemniona gradientem, żeby napisy były czytelne na każdym obrazie
@@ -1916,6 +2578,9 @@ func _draw_title() -> void:
 		items.append(["Multiplayer", "Coming soon", "", null])
 	else:
 		items.append(["Multiplayer", "Team battles over LAN or the internet", "sub", "mp"])
+	items.append(["Grande Armée", "All seven French units on one field - fusiliers to 12-pounders", "grande", null])
+	if NAVAL_ENABLED:
+		items.append(["Naval Battle", "Ships of the line, frigates and brigs - broadsides under sail", "naval", null])
 	items.append(["Tutorial", "Général Duval teaches you to command - hands-on lessons", "tutorial", null])
 	items.append(["How to Play", "Controls, orders and tips", "sub", "howto"])
 	items.append(["Settings", "Sound and display", "sub", "settings"])
@@ -1934,7 +2599,7 @@ func _draw_title() -> void:
 
 
 func _draw_title_sub() -> void:
-	var vs := size
+	var vs := _vs
 	var names := {"battle": "NEW BATTLE", "mp": "MULTIPLAYER", "howto": "HOW TO PLAY", "settings": "SETTINGS"}
 	var p := Rect2(vs.x * 0.5 - 470, vs.y * 0.5 - 290, 940, 580)
 	_panel(p)
@@ -1961,18 +2626,25 @@ func _draw_title_sub() -> void:
 
 
 func _draw_settings(body: Rect2) -> void:
-	## Ustawienia (menu główne i pauza pod Esc): po lewej dźwięk, po prawej obraz i rozgrywka. Zapis automatyczny.
-	var x0 := body.position.x + 28.0
-	var y := body.position.y + 40.0
-	var colw := body.size.x * 0.5 - 40.0
+	## Ustawienia (menu główne i pauza pod Esc) w trzech kolumnach: dźwięk + barwy, obraz + kamera, rozgrywka.
+	## Zapis automatyczny. Każdy wiersz ma podpowiedź po najechaniu.
+	var colw := (body.size.x - 40.0) / 3.0
+	var x0 := body.position.x + 16.0
+	var x1 := x0 + colw + 8.0
+	var x2 := x1 + colw + 8.0
+	var top := body.position.y + 30.0
+	var compact := body.size.y < 400.0
+	var rs := 32.0 if compact else 36.0      # odstęp wierszy
+	# --- kolumna 1: dźwięk, barwy
+	var y := top
 	_text("SOUND", Vector2(x0, y), 13, GOLD, 0, false)
-	y += 34.0
+	y += 28.0
 	for row in [["Master", "master"], ["Music", "music"], ["Battle sounds", "sfx"], ["Interface", "ui"]]:
 		var key: String = row[1]
 		var v := GameSettings.get_value(key)
 		_text(row[0], Vector2(x0, y + 5), 14, CREAM, 0, false)
-		var bar := Rect2(x0 + 130, y - 7, colw - 190, 14)
-		var hover := bar.grow(6).has_point(get_local_mouse_position())
+		var bar := Rect2(x0 + 100, y - 7, colw - 150, 14)
+		var hover := bar.grow(6).has_point(_mouse())
 		var a2 := _hover_amount("vol|" + key, hover)
 		draw_rect(bar, Color(0, 0, 0, 0.6))
 		draw_rect(Rect2(bar.position, Vector2(bar.size.x * v, bar.size.y)), GOLD.lerp(Color(1, 0.9, 0.6), a2 * 0.4))
@@ -1981,33 +2653,64 @@ func _draw_settings(body: Rect2) -> void:
 		draw_rect(Rect2(knob - Vector2(5, 9) + Vector2(1, 2), Vector2(10, 18)), Color(0, 0, 0, 0.45))
 		draw_rect(Rect2(knob - Vector2(5, 9), Vector2(10, 18)), Color(0.25, 0.19, 0.09))
 		draw_rect(Rect2(knob - Vector2(3, 7), Vector2(6, 14)), GOLD.lerp(Color(1, 0.92, 0.65), a2))
-		_text("%d%%" % roundi(v * 100.0), Vector2(bar.end.x + 50, y + 5), 13, CREAM, 2, false)
+		_text("%d%%" % roundi(v * 100.0), Vector2(x0 + colw - 4, y + 5), 13, CREAM, 2, false)
 		_hits.append([bar.grow(6), "vol", [key, bar]])
-		y += 44.0
-	var x1 := body.position.x + body.size.x * 0.5 + 12.0
-	var y1 := body.position.y + 40.0
-	_text("DISPLAY", Vector2(x1, y1), 13, GOLD, 0, false)
-	y1 += 18.0
-	_opt_row(x1, y1, "Window", [["Windowed", false], ["Fullscreen", true]], "fullscreen", GameSettings.fullscreen)
-	y1 += 40.0
-	_opt_row(x1, y1, "VSync", [["On", true], ["Off", false]], "vsync", GameSettings.vsync)
-	y1 += 52.0
-	_text("GAMEPLAY", Vector2(x1, y1), 13, GOLD, 0, false)
-	y1 += 18.0
-	_opt_row(x1, y1, "Infantry fire", [["On orders", true], ["At will", false]], "hold_fire", GameSettings.hold_fire)
-	y1 += 40.0
-	_opt_row(x1, y1, "After an order", [["Deselect", true], ["Keep", false]], "deselect_after", GameSettings.deselect_after)
-	y1 += 40.0
-	_opt_row(x1, y1, "Regiment size", [["Small", 1.0], ["Medium", 1.5], ["Large", 2.0]], "men_mult", GameSettings.men_mult)
-	y1 += 36.0
-	_text("Regiment size applies from the next battle (smaller = faster on weak PCs).", Vector2(x1, y1 + 4), 11, DIM, 0, false)
-	_text("Settings are saved automatically.", Vector2(x0, body.end.y - 16), 11, DIM, 0, false)
+		y += rs
+	y += 10.0
+	_text("COLOURS", Vector2(x0, y), 13, GOLD, 0, false)
+	y += 16.0
+	_opt_row(x0, y, "Sides", [["Nations", false], ["Friend/foe", true]], "friend_foe", GameSettings.friend_foe, colw,
+		"Nations: each army in its national colour. Friend/foe: your side blue, the enemy red.")
+	y += rs
+	_opt_row(x0, y, "Colourblind", [["Off", false], ["On", true]], "colorblind", GameSettings.colorblind, colw,
+		"Colour-blind safe palette (Okabe-Ito) for the nation colours on markers, minimap and cards.")
+	# --- kolumna 2: obraz, kamera
+	y = top
+	_text("DISPLAY", Vector2(x1, y), 13, GOLD, 0, false)
+	y += 16.0
+	_step_row(x1, y, "Window", GameSettings.WINDOW_NAMES[GameSettings.window_mode], "window_mode", colw,
+		"Windowed, borderless full-screen window, or exclusive fullscreen.")
+	y += rs
+	_opt_row(x1, y, "VSync", [["On", true], ["Off", false]], "vsync", GameSettings.vsync, colw,
+		"Vertical sync: no tearing, frame rate capped to the monitor.")
+	y += rs
+	var sc_name := "Auto (%d%%)" % roundi(ui_s * 100.0) if GameSettings.ui_scale <= 0.0 else "%d%%" % roundi(GameSettings.ui_scale * 100.0)
+	_step_row(x1, y, "UI scale", sc_name, "ui_scale", colw,
+		"Size of the interface. Auto follows the window resolution (100% at 1600x900, 200% at 4K).")
+	y += rs + 18.0
+	_text("CAMERA", Vector2(x1, y), 13, GOLD, 0, false)
+	y += 16.0
+	var pi := GameSettings.PAN_SPEEDS.find(GameSettings.pan_speed)
+	_step_row(x1, y, "Pan speed", GameSettings.PAN_NAMES[pi] if pi >= 0 else "%.1fx" % GameSettings.pan_speed, "pan_speed", colw,
+		"How fast WASD, arrow keys and the screen edge move the camera.")
+	y += rs
+	_opt_row(x1, y, "Edge scroll", [["On", true], ["Off", false]], "edge_scroll", GameSettings.edge_scroll, colw,
+		"Move the camera by pushing the mouse against the edge of the screen.")
+	y += rs
+	_opt_row(x1, y, "Shake", [["On", true], ["Off", false]], "cam_shake", GameSettings.cam_shake, colw,
+		"Camera shake from nearby cannon fire, explosions and charges.")
+	# --- kolumna 3: rozgrywka
+	y = top
+	_text("GAMEPLAY", Vector2(x2, y), 13, GOLD, 0, false)
+	y += 16.0
+	_opt_row(x2, y, "Infantry fire", [["On orders", true], ["At will", false]], "hold_fire", GameSettings.hold_fire, colw,
+		"On orders: your infantry fires only at the enemy you click. At will: it opens fire on its own.")
+	y += rs
+	_opt_row(x2, y, "After order", [["Deselect", true], ["Keep", false]], "deselect_after", GameSettings.deselect_after, colw,
+		"Keep: regiments stay selected after an order. Deselect: the selection clears after each order.")
+	y += rs
+	_opt_row(x2, y, "Regiments", [["Small", 1.0], ["Medium", 1.5], ["Large", 2.0]], "men_mult", GameSettings.men_mult, colw,
+		"Regiment size - applies from the next battle (smaller = faster on weak PCs).")
+	y += rs
+	_text_wrap("Regiment size applies from the next battle (smaller = faster on weak PCs).", Rect2(x2, y - 8, colw - 8, 40), 11, DIM)
+	_text("Settings are saved automatically.  Hover an option for details.", Vector2(x0, body.end.y - 12), 11, DIM, 0, false)
 
 
-func _opt_row(x: float, y: float, label: String, opts: Array, key: String, cur: Variant) -> void:
+func _opt_row(x: float, y: float, label: String, opts: Array, key: String, cur: Variant, w := 420.0, tip := "") -> void:
 	## Wiersz przełącznika: etykieta i kilka płaskich przycisków (wybrany - złoty).
-	_text(label, Vector2(x, y + 19), 14, CREAM, 0, false)
-	var bw := minf(88.0, 260.0 / opts.size())
+	var lw := 100.0
+	_text(label, Vector2(x, y + 18), 14, CREAM, 0, false)
+	var bw := minf(88.0, (w - lw - 6.0 * opts.size()) / opts.size())
 	for k in opts.size():
 		var o: Array = opts[k]
 		var active := false
@@ -2015,11 +2718,45 @@ func _opt_row(x: float, y: float, label: String, opts: Array, key: String, cur: 
 			active = absf(float(o[1]) - float(cur)) < 0.01
 		else:
 			active = o[1] == cur
-		_button(Rect2(x + 130 + k * (bw + 6.0), y, bw, 28), o[0], "opt", [key, o[1]], active, true, 12)
+		_button(Rect2(x + lw + k * (bw + 6.0), y, bw, 26), o[0], "opt", [key, o[1]], active, true, 12)
+	if tip != "":
+		_tip(Rect2(x, y - 2, w, 30), tip)
+
+
+func _step_row(x: float, y: float, label: String, value: String, key: String, w: float, tip := "") -> void:
+	## Wiersz z wartością przełączaną strzałkami < > (kilka opcji, które nie mieszczą się jako przyciski).
+	var lw := 100.0
+	_text(label, Vector2(x, y + 18), 14, CREAM, 0, false)
+	var bx := x + lw
+	var vw := w - lw - 6.0
+	_button(Rect2(bx, y, 26, 26), "<", "opt_step", [key, -1], false, true, 14)
+	_button(Rect2(bx + vw - 26, y, 26, 26), ">", "opt_step", [key, 1], false, true, 14)
+	_button(Rect2(bx + 30, y, vw - 60, 26), value, "opt_step", [key, 1], false, true, 12)
+	if tip != "":
+		_tip(Rect2(x, y - 2, w, 30), tip)
+
+
+func _step_option(key: String, dir: int) -> void:
+	match key:
+		"window_mode":
+			GameSettings.set_option("window_mode", GameSettings.window_mode + dir)
+		"ui_scale":
+			var list: Array = GameSettings.UI_SCALES
+			var i := 0
+			for k in list.size():
+				if absf(float(list[k]) - GameSettings.ui_scale) < 0.01:
+					i = k
+			GameSettings.set_option("ui_scale", list[clampi(i + dir, 0, list.size() - 1)])
+		"pan_speed":
+			var list2: Array = GameSettings.PAN_SPEEDS
+			var j := list2.find(GameSettings.pan_speed)
+			if j < 0:
+				j = 1
+			GameSettings.set_option("pan_speed", list2[clampi(j + dir, 0, list2.size() - 1)])
 
 
 func _draw_menu() -> void:
-	var vs := size
+	var vs := _vs
 	_draw_backdrop(0.35)
 	var p := Rect2(vs.x * 0.5 - 460, vs.y * 0.5 - 270, 920, 540)
 	_panel(p)
@@ -2126,7 +2863,7 @@ func _draw_mp_lobby(body: Rect2) -> void:
 		var nat := net.nation_of_team(team)
 		var col := Rect2(x0 + team * (w * 0.5 + 8.0), y, w * 0.5 - 8.0, 196)
 		draw_rect(col, Color(0, 0, 0, 0.25))
-		draw_rect(col, Battle.TEAM_COLORS[nat].darkened(0.2), false, 1.5)
+		draw_rect(col, GameSettings.team_color(team, Battle.TEAM_COLORS[nat]).darkened(0.2), false, 1.5)
 		var em := _ui_tex("%s_emblem.png" % Battle.NATION_DIRS[nat])
 		if em != null:
 			_draw_fit(em, Rect2(col.position + Vector2(8, 6), Vector2(28, 26)))
@@ -2181,6 +2918,7 @@ func _draw_new_battle(body: Rect2) -> void:
 		["TERRAIN", "map", Battle.chosen_map],
 		["THEATRE", "theme", Battle.chosen_theme],
 		["MAP SIZE", "size", Battle.chosen_size],
+		["FOG OF WAR", "fog", "On" if Battle.fog_of_war else "Off"],
 	]
 	var rh := minf(58.0, (body.size.y - 24.0) / rows.size())
 	var y := body.position.y + 14.0
@@ -2278,6 +3016,8 @@ func _cycle_setting(field: String, step: int) -> void:
 			Battle.chosen_theme = _cycled(Terrain.THEME_ORDER, Battle.chosen_theme, step)
 		"size":
 			Battle.chosen_size = _cycled(Battle.MAP_SIZE_ORDER, Battle.chosen_size, step)
+		"fog":
+			Battle.fog_of_war = not Battle.fog_of_war   # działa od razu, także w trwającej bitwie
 	_lobby_sync()
 
 
@@ -2287,23 +3027,43 @@ static func _cycled(list: Array, cur: String, step: int) -> String:
 
 
 func _draw_controls(body: Rect2) -> void:
+	## Dwie kolumny: grupy dzielone tam, gdzie kolumny wychodzą najbardziej równe, a odstęp między wierszami
+	## zwęża się tak, żeby całość zawsze mieściła się w ramce (bez wychodzenia tekstu poza panel).
 	var col_w := body.size.x * 0.5
-	var x := body.position.x + 14.0
-	var y := body.position.y + 22.0
-	var col := 0
-	for group in CONTROLS:
-		var rows: Array = group[1]
-		if col == 0 and y + 26 + rows.size() * 17 > body.end.y and x < body.position.x + col_w:
-			x += col_w
-			y = body.position.y + 22.0
-			col = 1
-		_text(group[0].to_upper(), Vector2(x, y), 12, GOLD, 0, false)
-		y += 18.0
-		for row in rows:
+	var top := body.position.y + 22.0
+	var avail := body.end.y - top - 4.0
+	const HEAD := 18.0
+	const GAP := 10.0
+	var n := CONTROLS.size()
+	var best_split := 1
+	var best_lh := 0.0
+	for split in range(1, n):
+		var worst := 0.0
+		for part in [[0, split], [split, n]]:
+			var rows := 0
+			for g in range(part[0], part[1]):
+				rows += (CONTROLS[g][1] as Array).size()
+			var groups: int = part[1] - part[0]
+			# odstęp wiersza, przy którym ta kolumna mieści się w ramce
+			worst = maxf(worst, float(rows) / maxf(avail - groups * (HEAD + GAP) + GAP, 1.0))
+		var lh := minf(17.0, 1.0 / worst)
+		if lh > best_lh:
+			best_lh = lh
+			best_split = split
+	var lh := maxf(best_lh, 12.0)
+	var y := top
+	for g in n:
+		var group: Array = CONTROLS[g]
+		var x := body.position.x + 14.0 + (col_w if g >= best_split else 0.0)
+		if g == best_split:
+			y = top
+		_text((group[0] as String).to_upper(), Vector2(x, y), 12, GOLD, 0, false)
+		y += HEAD
+		for row in group[1]:
 			_text(row[0], Vector2(x, y), 11, CREAM, 0, false)
-			_text(_fit(row[1], 11, col_w - 148), Vector2(x + 132, y), 11, DIM, 0, false)
-			y += 17.0
-		y += 10.0
+			_text(_fit(row[1], 11, col_w - 162), Vector2(x + 132, y), 11, DIM, 0, false)
+			y += lh
+		y += GAP
 
 
 func _draw_stats(body: Rect2) -> void:
@@ -2340,7 +3100,7 @@ func _draw_stats(body: Rect2) -> void:
 	var y := body.position.y + 26.0
 	_text("YOU", Vector2(c1, y), 12, Battle.owner_color(0).lightened(0.3), 2, false)
 	_text("ENEMY", Vector2(c2, y), 12, Battle.owner_color(1).lightened(0.3), 2, false)
-	var secs := int(battle.sim_time)
+	var secs := int(battle.clock_time)
 	_text("Battle time %02d:%02d" % [secs / 60, secs % 60], Vector2(x0, y), 12, GOLD, 0, false)
 	y += 10.0
 	for i in rows.size():
@@ -2356,9 +3116,9 @@ func _draw_stats(body: Rect2) -> void:
 
 
 func _draw_result() -> void:
-	var vs := size
+	var vs := _vs
 	_draw_backdrop(0.3)
-	var p := Rect2(vs.x * 0.5 - 400, vs.y * 0.5 - 250, 800, 520)
+	var p := Rect2(vs.x * 0.5 - 400, maxf(74.0, vs.y * 0.5 - 345.0), 800, 706)
 	_panel(p)
 	var win := battle.result_text == "VICTORY"
 	var em := _emblem(0 if win else 1)
@@ -2401,7 +3161,7 @@ func _draw_result() -> void:
 	var c1 := p.position.x + 268.0
 	var c2 := p.position.x + 338.0
 	var y := p.position.y + 134.0
-	var secs := int(battle.sim_time)
+	var secs := int(battle.clock_time)
 	_text("Battle time %02d:%02d" % [secs / 60, secs % 60], Vector2(tx, y), 12, GOLD, 0, false)
 	_text("YOU", Vector2(c1, y), 12, col_you, 2, false)
 	_text("ENEMY", Vector2(c2, y), 12, col_foe, 2, false)
@@ -2420,6 +3180,37 @@ func _draw_result() -> void:
 	var gw := p.end.x - 28.0 - gx
 	_draw_history_chart(Rect2(gx, p.position.y + 124, gw, 138), "SOLDIERS IN THE FIELD", 1, 2, col_you, col_foe)
 	_draw_history_chart(Rect2(gx, p.position.y + 286, gw, 138), "LOSSES OVER TIME", 3, 4, col_you, col_foe)
+
+	# --- najskuteczniejsze pułki: moje po lewej, przeciwnika po prawej
+	var uy := p.position.y + 446.0
+	draw_line(Vector2(p.position.x + 24, uy - 12.0), Vector2(p.end.x - 24, uy - 12.0), GOLD_DIM, 1.0)
+	_text("MOST EFFECTIVE REGIMENTS", Vector2(p.get_center().x, uy + 6.0), 12, GOLD, 1, false)
+	var half := (p.size.x - 56.0 - 24.0) * 0.5
+	for side in 2:
+		var ux := p.position.x + 28.0 + side * (half + 24.0)
+		var ucol: Color = col_you if side == 0 else col_foe
+		_text("YOUR ARMY" if side == 0 else "ENEMY", Vector2(ux, uy + 26.0), 11, ucol, 0, false)
+		_text("KILLS", Vector2(ux + half - 78.0, uy + 26.0), 10, DIM, 2, false)
+		_text("LOST", Vector2(ux + half, uy + 26.0), 10, DIM, 2, false)
+		var top: Array = battle.top_units(side, 5)
+		if top.is_empty():
+			_text("No regiment took part in the fighting.", Vector2(ux, uy + 52.0), 11, DIM, 0, false)
+		for k in top.size():
+			var u: Dictionary = top[k]
+			var ry := uy + 34.0 + k * 31.0
+			if k % 2 == 0:
+				draw_rect(Rect2(ux - 4.0, ry, half + 8.0, 30.0), Color(1, 1, 1, 0.03))
+			var pr := Rect2(ux, ry + 2.0, 22.0, 26.0)
+			draw_rect(pr.grow(1.0), ucol.darkened(0.45))
+			draw_rect(pr, PAPER_CARD)
+			var utex := _unit_portrait(u["key"], side, 0)
+			if utex != null:
+				_draw_portrait(utex, pr, 1.25, 0.05)
+			else:
+				_draw_glyph(_glyph_id(u["key"]), pr.get_center(), 1.5, INK)
+			_text(_fit(str(u["name"]), 12, half - 170.0), Vector2(ux + 30.0, ry + 19.0), 12, CREAM, 0, false)
+			_text(str(u["kills"]), Vector2(ux + half - 78.0, ry + 19.0), 13, GOLD if k == 0 else CREAM, 2, false)
+			_text("%d / %d" % [u["lost"], u["start"]], Vector2(ux + half, ry + 19.0), 11, DIM, 2, false)
 
 	var by := p.end.y - 56.0
 	if win and not Net.active():
@@ -2610,9 +3401,9 @@ func _draw_settlement_paper(s: Settlement, sp: Vector2, z: float) -> void:
 		var hp: Vector2 = hs[0]
 		var sz: Vector2 = (hs[1] as Vector2) * z
 		sz = Vector2(maxf(sz.x, 2.2), maxf(sz.y, 2.2))
-		draw_set_transform(sp + hp * z, float(hs[2]), Vector2.ONE)
+		_xf_push(sp + hp * z, float(hs[2]), Vector2.ONE)
 		draw_rect(Rect2(-sz * 0.5, sz), ink)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_xf_pop()
 	if s.wall_pts.size() > 2:
 		var wp := PackedVector2Array()
 		for q in s.wall_pts:
@@ -2720,6 +3511,9 @@ func _draw_settlement(s: Settlement, xf: Transform2D) -> void:
 	_text("+%d/min" % int(s.income * 60.0), sp + Vector2(0, lift + 18.0), 10, Color(GOLD, label_a * 0.85), 1)
 
 
+const ARROW_FADE := 120.0   # na ilu pikselach od oddziału strzałka rozkazu wyłania się z przezroczystości
+
+
 func _draw_orders(r: Regiment, xf: Transform2D) -> void:
 	var show := r.selected or battle.show_all
 	# Strzałki rozkazów: pełne krycie i jasny, nasycony kolor strony na ciemnym obrysie - czytelne na trawie,
@@ -2728,16 +3522,20 @@ func _draw_orders(r: Regiment, xf: Transform2D) -> void:
 	var tc := r.color.lightened(0.45)
 	tc.s = minf(1.0, tc.s * 1.15)
 	if r.state == Regiment.State.MOVING:
-		var prev := xf * r.anchor()
 		var pts: Array[Vector2] = r.waypoints if not r.waypoints.is_empty() else [r.move_target]
-		var w := (3.0 if show else 2.0) + (0.6 if r.march_mode else 0.0)
-		for k in pts.size():
-			var nxt := xf * pts[k]
-			if k == pts.size() - 1:
-				_arrow(prev, nxt, Color(tc, a), w)
-			else:
-				_line_out(prev, nxt, Color(tc, a), w)
-			prev = nxt
+		var w := (6.0 if show else 4.5) + (0.8 if r.march_mode else 0.0)
+		# jedna gładka wstęga od oddziału przez wszystkie punkty trasy (łuki zamiast łamanej)
+		var anc := r.anchor()
+		var ctrl := PackedVector2Array([xf * anc])
+		var first := 0
+		while first < pts.size() - 1 and pts[first].distance_to(anc) < 30.0:
+			first += 1   # punkt tuż przy czole (albo już za nim) dawałby haczyk na początku łuku
+		for i in range(first, pts.size()):
+			var s := xf * pts[i]
+			if s.distance_to(ctrl[ctrl.size() - 1]) > 3.0:
+				ctrl.append(s)
+		if ctrl.size() >= 2:
+			_curve_arrow(Regiment.spline(ctrl, 6.0), Color(tc, a), w, ARROW_FADE)
 		if show:
 			var fl := r._pending_files if r._pending_files > 0 else r.base_files
 			_ghost_formation(xf, r, r.final_target(), r._final_facing if r.waypoints.size() > 0 else r.move_facing, fl, Color(tc.lightened(0.3), a))
@@ -2745,22 +3543,59 @@ func _draw_orders(r: Regiment, xf: Transform2D) -> void:
 		# szarża: gruba strzałka w kolorze oddziału z czerwonym grotem
 		var from := xf * r.anchor()
 		var to := xf * r.attack_target.centroid()
-		_arrow(from, to, Color(tc, minf(1.0, a + 0.15)), 4.0 if show else 3.0)
+		_arrow(from, to, Color(tc, minf(1.0, a + 0.15)), 7.5 if show else 6.0, true, ARROW_FADE)
 		var dir := (to - from).normalized()
-		draw_colored_polygon(PackedVector2Array([to, to - dir * 9.0 + dir.orthogonal() * 4.0, to - dir * 9.0 - dir.orthogonal() * 4.0]),
+		draw_colored_polygon(PackedVector2Array([to, to - dir * 13.0 + dir.orthogonal() * 6.0, to - dir * 13.0 - dir.orthogonal() * 6.0]),
 			Color(1, 0.25, 0.15, minf(1.0, a + 0.15)))
 	elif show and r.state == Regiment.State.IDLE and r.fire_target != null:
 		# ogień: przerywana linia w kolorze oddziału
 		var from := xf * r.center
 		var to := xf * r.fire_target.center
 		var d := to - from
-		var segs := int(d.length() / 14.0)
+		var segs := int(d.length() / 16.0)
 		for k in range(0, segs - 1, 2):
-			_line_out(from + d * (float(k) / segs), from + d * (float(k + 1) / segs), Color(tc, 0.95), 2.0)
-		_arrow(from + d * (float(maxi(segs - 1, 0)) / maxf(segs, 1)), to, Color(tc, 0.95), 2.0)
+			var u := float(k) / segs * d.length()
+			var fa := clampf(u / ARROW_FADE, 0.0, 1.0)   # kreski przy oddziale wyłaniają się stopniowo
+			_line_out(from + d * (float(k) / segs), from + d * (float(k + 1) / segs), Color(tc, 0.95 * fa * fa * (3.0 - 2.0 * fa)), 4.5)
+		_arrow(from + d * (float(maxi(segs - 1, 0)) / maxf(segs, 1)), to, Color(tc, 0.95), 4.5)
 
 
 func _draw_drag_preview(xf: Transform2D) -> void:
+	if battle.group_drag:
+		# Alt + PPM: całe ustawienie przesuwane (i obracane LPM) jako jeden blok
+		var gcol := Color(0.6, 1.0, 0.6, 0.95)
+		for plan in battle.group_plan():
+			var r: Regiment = plan[0]
+			_line_out(xf * r.anchor(), xf * (plan[1] as Vector2), Color(gcol, 0.35), 1.5)
+			_ghost_formation(xf, r, plan[1], plan[2], plan[3], gcol)
+		var pv := xf * battle.group_pivot_now()
+		if battle.group_rotating:
+			draw_arc(pv, 18.0, 0.0, TAU, 32, Color(0.04, 0.03, 0.02, 0.8), 4.0, true)
+			draw_arc(pv, 18.0, 0.0, TAU, 32, gcol, 2.0, true)
+		draw_circle(pv, 3.5, gcol)
+		return
+	if battle.path_pts.size() >= 2:
+		# rysowana trasa: gruba linia w barwach strony, wyłaniająca się od początku, ze strzałką na końcu
+		# podgląd = dokładnie ten łuk, którym pójdzie oddział: od jego czoła, wygładzony (jak w Regiment.order_move)
+		var start := battle.path_pts[0]
+		var sdir := Vector2.ZERO
+		var cnt := 0
+		var c := Vector2.ZERO
+		for r in battle.selected:
+			if r.team == 0 and r.state != Regiment.State.ROUTING:
+				c += r.center
+				sdir += r.forward()
+				cnt += 1
+		if cnt > 0:
+			start = c / cnt
+		var world := PackedVector2Array([start])
+		world.append_array(Regiment.smooth_path(start, sdir, battle.path_pts, 8.0))
+		var sp := PackedVector2Array()
+		for q in world:
+			sp.append(xf * q)
+		var col := Color(Battle.owner_color(0).lightened(0.5), 0.95)
+		_curve_arrow(Regiment.spline(sp, 6.0), col, 6.0, ARROW_FADE, sp[sp.size() - 1].distance_to(xf * battle.path_pts[0]) > 20.0)
+		return
 	if not battle.form_active:
 		return
 	for plan in battle.plan_move(battle.order_start, battle.order_drag_now, true):
@@ -2846,8 +3681,11 @@ func _crossed_sabres(c: Vector2, a: float) -> void:
 		draw_circle(hilt, 1.7, brass)
 
 
-func _draw_icon(r: Regiment, xf: Transform2D, t: float) -> void:
-	var a := maxf(battle.icon_alpha, 0.9)
+func _draw_icon(r: Regiment, xf: Transform2D, t: float, labels_on := false) -> void:
+	# z bliska znacznik blednie (do ~0.4), żeby było widać żołnierzy; zaznaczony zostaje wyraźniejszy
+	if r.fog_a <= 0.01:
+		return   # wróg ukryty we mgle wojny
+	var a := maxf(battle.icon_alpha, 0.6 if r.selected else 0.4) * r.fog_a
 	var sp := card_screen_pos(r)
 	if not get_rect().grow(80).has_point(sp):
 		return
@@ -2860,9 +3698,10 @@ func _draw_icon(r: Regiment, xf: Transform2D, t: float) -> void:
 		col = col.lerp(Color.WHITE, 0.35 + 0.35 * sin(t * 10.0))
 	if Terrain.paper > 0.5:
 		_draw_unit_paper(r, sp, col, t)
+		_army_stripe(r, sp, a)
 		return
-	var portrait := _unit_portrait(r.unit_key, r.team, r.reg_name.hash())
-	_draw_unit_card(r, sp, portrait, col, a)
+	_draw_unit_card(r, sp, null, col, a)   # na mapie sama ikona typu jednostki (portrety tylko w kartach i panelach)
+	_army_stripe(r, sp, a)
 	var since := battle.sim_time - r.last_fire_time
 	if since < 1.1:
 		_draw_fire_fx(sp + xf.basis_xform(r.forward()).normalized() * 26.0, xf.basis_xform(r.forward()).normalized(), since, r.kind == "art", a, r.last_fire_time)
@@ -2871,17 +3710,39 @@ func _draw_icon(r: Regiment, xf: Transform2D, t: float) -> void:
 	if r.in_water_ratio > 0.2:
 		draw_arc(sp, 26.0, 0, TAU, 24, Color(0.5, 0.75, 1.0, a), 2.0)
 	var y := sp.y + CARD.y * 0.5 + 5.0
-	draw_rect(Rect2(sp.x - 18, y - 1, 36, 10), Color(0, 0, 0, 0.6 * a))
-	draw_rect(Rect2(sp.x - 17, y, 34.0 * r.health_frac(), 3.5), Color(GOOD, a))
-	draw_rect(Rect2(sp.x - 17, y + 4.5, 34.0 * r.morale / 100.0, 3.5), Color(MORALE, a))
-	if battle.cam.zoom.x > 0.2 or r.selected:
+	# paski: ludzie (zielony), morale (złoty), kondycja (błękit)
+	draw_rect(Rect2(sp.x - 18, y - 1, 36, 12.5), Color(0, 0, 0, 0.6 * a))
+	draw_rect(Rect2(sp.x - 17, y, 34.0 * r.health_frac(), 3.0), Color(GOOD, a))
+	draw_rect(Rect2(sp.x - 17, y + 4.0, 34.0 * r.morale / 100.0, 3.0), Color(MORALE, a))
+	draw_rect(Rect2(sp.x - 17, y + 8.0, 34.0 * r.stamina / 100.0, 2.5), Color(_stamina_col(r.stamina), a))
+	if (battle.cam.zoom.x > 0.2 or r.selected) and not labels_on:
 		var label := r.reg_name
 		if ally:
 			label += "  [%s]" % Net.inst.player_name(r.commander)
 		if routing:
 			label += "  - ROUTING"
-		_text(label, Vector2(sp.x, y + 24.0), 12, Color(CREAM, a), 1)
-		_text("%d men" % r.alive_count(), Vector2(sp.x, y + 37.0), 10, Color(DIM, a * 0.9), 1)
+		elif r.skirmish:
+			label += "  - skirmish"
+		elif _blown(r):
+			label += "  - blown"
+		var la := maxf(a, 0.85 * r.fog_a)
+		var lw := maxf(_tw(label, 12), 50.0)
+		var lr := _place_label(Rect2(sp.x - lw * 0.5, y + 12.0, lw, 28.0), 1.0)
+		var ly := lr.position.y - y - 12.0
+		_text(label, Vector2(sp.x, y + 26.0 + ly), 12, Color(CREAM, la), 1)
+		_text("%d men" % r.alive_count(), Vector2(sp.x, y + 39.0 + ly), 10, Color(DIM, la * 0.9), 1)
+
+
+func _army_stripe(r: Regiment, sp: Vector2, a: float) -> void:
+	## Wąski pasek w barwie armii (generała) u góry znacznika pułku na mapie; pułki rezerwy go nie mają.
+	if r.team != 0:
+		return
+	var ac: Color = battle.army_color(r.army_id)
+	if ac.a <= 0.0:
+		return
+	var sr := Rect2(sp.x - CARD.x * 0.5, sp.y - CARD.y * 0.5, CARD.x, 5.0)
+	draw_rect(sr.grow(1.0), Color(0, 0, 0, 0.75 * a))
+	draw_rect(sr, Color(ac, a))
 
 
 const CARD := Vector2(30, 36)
@@ -2925,6 +3786,15 @@ func _draw_unit_card(r: Regiment, sp: Vector2, tex: Texture2D, col: Color, a: fl
 	_nation_flag(Rect2(pole + Vector2(1, -12), Vector2(12, 8)), Battle.nation(r.team), a)
 
 
+func _glyph_badge(key: String, c: Vector2, rad: float, col: Color, a := 1.0) -> void:
+	## Okrągła plakietka z ikoną typu jednostki (w barwach strony, złoty rant) - na portretach w kartach i panelach.
+	draw_circle(c + Vector2(1.0, 1.5), rad + 1.5, Color(0, 0, 0, 0.45 * a))
+	draw_circle(c, rad + 1.5, Color(FRAME_DK, a))
+	draw_circle(c, rad + 0.8, Color(GOLD_DIM, a))
+	draw_circle(c, rad - 0.4, Color(col.darkened(0.3), a))
+	_draw_glyph(_glyph_id(key), c + Vector2(0, 0.3), rad * 0.15, Color(1, 1, 1, 0.95 * a))
+
+
 func _glyph_id(key: String) -> String:
 	## Charakterystyczna ikona jednostki: najpierw jednostki specjalne (po kluczu), potem typ bazowy.
 	if not Battle.UNIT_TYPES.has(key):
@@ -2952,24 +3822,61 @@ func _glyph_id(key: String) -> String:
 		"light": return "horn"
 		"rifles": return "rifles"
 		"militia": return "pitchfork"
-		"grenadier": return "grenade"
+		"grenadier": return "bearskin"   # bermyca z kitą (assets/ui/icons/bearskin.png)
 		"guard": return "crown"
 		"hussars": return "sabre"
 		"dragoons": return "helmet"
 		"cuirassiers": return "cuirass"
 		"lancers": return "lance"
-		"artillery": return "cannon"
+		"artillery": return "cannon_heavy" if float(t.get("gun", {}).get("len", 1.0)) >= 1.15 else "cannon"
 		"horse_art": return "horse_cannon"
 	return "musket"
 
 
+var _svg_icons := {}   # "id@px" -> Texture2D (null = brak pliku SVG dla tej ikony)
+
+
+func _svg_icon(id: String, px: int) -> Texture2D:
+	## Ikona z assets/ui/icons/<id>.png (arkusz ikon) albo <id>.svg, skalowana dokładnie do potrzebnego rozmiaru.
+	var ck := "%s@%d" % [id, px]
+	if _svg_icons.has(ck):
+		return _svg_icons[ck]
+	var tex: Texture2D = null
+	var png := "res://assets/ui/icons/%s.png" % id
+	var src := _load_png(png) if FileAccess.file_exists(ProjectSettings.globalize_path(png)) or ResourceLoader.exists(png) else null
+	if src != null:
+		# ikona z arkusza gracza (biała sylwetka na przezroczystym tle) skalowana dokładnie do rozmiaru
+		var img := src.get_image()
+		if img.is_compressed():
+			img.decompress()
+		img.clear_mipmaps()
+		img.resize(px, px, Image.INTERPOLATE_LANCZOS)
+		_svg_icons[ck] = ImageTexture.create_from_image(img)
+		return _svg_icons[ck]
+	var path := "res://assets/ui/icons/%s.svg" % id
+	if FileAccess.file_exists(path):
+		var img := Image.new()
+		if img.load_svg_from_string(FileAccess.get_file_as_string(path), px / 100.0) == OK:
+			tex = ImageTexture.create_from_image(img)
+	_svg_icons[ck] = tex
+	return tex
+
+
 func _draw_glyph(id: String, c: Vector2, u: float, col: Color) -> void:
 	## Ikona w polu ok. 10x10 jednostek (u = skala w pikselach na jednostkę), z ciemnym cieniem.
-	draw_set_transform(c + Vector2(0.7, 0.8), 0.0, Vector2(u, u))
+	## Najpierw precyzyjna ikona SVG (assets/ui/icons), a gdy jej brak - rysunek z prostych kształtów poniżej.
+	var px := maxi(8, roundi(u * 10.5))
+	var tex := _svg_icon(id, px)
+	if tex != null:
+		var r := Rect2((c - Vector2(px, px) * 0.5).round(), Vector2(px, px))
+		draw_texture_rect(tex, Rect2(r.position + Vector2(1, 1), r.size), false, Color(0, 0, 0, 0.6 * col.a))
+		draw_texture_rect(tex, r, false, col)
+		return
+	_xf_push(c + Vector2(0.7, 0.8), 0.0, Vector2(u, u))
 	_glyph_shapes(id, Color(0, 0, 0, 0.6 * col.a), true)
-	draw_set_transform(c, 0.0, Vector2(u, u))
+	_xf_push(c, 0.0, Vector2(u, u))
 	_glyph_shapes(id, col, false)
-	draw_set_transform_matrix(Transform2D.IDENTITY)
+	_xf_pop()
 
 
 func _glyph_shapes(id: String, col: Color, shadow: bool) -> void:
@@ -3110,6 +4017,10 @@ func _nation_flag(fr: Rect2, nat: int, a: float) -> void:
 			draw_rect(Rect2(fr.position, Vector2(fr.size.x, h)), Color(0.96, 0.96, 0.94, a))
 			draw_rect(Rect2(fr.position + Vector2(0, h), Vector2(fr.size.x, h)), Color(0.12, 0.25, 0.65, a))
 			draw_rect(Rect2(fr.position + Vector2(0, h * 2.0), Vector2(fr.size.x, h)), Color(0.82, 0.12, 0.14, a))
+		5:   # Polska: biało-czerwona
+			var h := fr.size.y / 2.0
+			draw_rect(Rect2(fr.position, Vector2(fr.size.x, h)), Color(0.96, 0.96, 0.94, a))
+			draw_rect(Rect2(fr.position + Vector2(0, h), Vector2(fr.size.x, h)), Color(0.84, 0.10, 0.20, a))
 		_:
 			var h := fr.size.y / 2.0
 			draw_rect(Rect2(fr.position, Vector2(fr.size.x, h)), Color(0.08, 0.08, 0.08, a))
@@ -3117,33 +4028,61 @@ func _nation_flag(fr: Rect2, nat: int, a: float) -> void:
 
 
 func _draw_label(r: Regiment, xf: Transform2D) -> void:
-	var a := battle.soldier_alpha * (1.0 if r.selected or battle.show_all else 0.75)
+	if r.fog_a <= 0.01:
+		return   # wróg ukryty we mgle wojny
+	var a := battle.soldier_alpha * (1.0 if r.selected or battle.show_all else 0.75) * r.fog_a
 	var sp := xf * r.centroid()
 	if not get_rect().grow(100).has_point(sp):
 		return
 	var lift := (r.formation_depth() + 30.0) * battle.cam.zoom.x
 	var col := Color(GOLD, a) if r.selected else Color(CREAM, a)
-	var st: String = STATE_NAMES[r.state]
-	if r.kind == "inf" and not r.officer_alive and r.state == Regiment.State.IDLE:
-		st = "Fire at will"   # dowódca poległ - ogień nieregularny
-	if r.is_limbering():
-		st = "Limbering up"
-	elif r.is_unlimbering():
-		st = "Unlimbering"
-	elif r.kind == "art" and r.state == Regiment.State.MOVING and r.limber_u >= 1.0:
-		st = "Limbered"
-	elif r.state == Regiment.State.MOVING and r._in_column:
-		st = "Column"
-	elif r.square:
-		st = "Square"
-	if r.in_water_ratio > 0.2:
-		st += " (in water!)"
-	if r.is_surrounded():
-		st += " - SURROUNDED!"
-	elif r.is_flanked():
-		st += " - flanked!"
 	var who := ""
 	if Net.active() and r.team == 0 and r.commander != Net.my_id():
 		who = "  [%s]" % Net.inst.player_name(r.commander)
 		col = Color(0.75, 0.85, 1.0, a)
-	_text("%s%s  (%d)  %s" % [r.reg_name, who, r.alive_count(), st], sp - Vector2(0, lift), 13, col, 1)
+	var txt := "%s%s  (%d)  %s" % [r.reg_name, who, r.alive_count(), _status_text(r, false)]
+	var w := _tw(txt, 13)
+	var lr := _place_label(Rect2(sp.x - w * 0.5, sp.y - lift - 13.0, w, 16.0), -1.0)
+	_text(txt, Vector2(sp.x, lr.end.y - 3.0), 13, col, 1)
+
+
+# ================================================================== potwierdzenia rozkazów
+
+func order_marker(world_pos: Vector2, color := Color(1.0, 0.86, 0.35), sound := true) -> void:
+	## Krótki (~0.6 s) znacznik rozkazu na ziemi: rozchodzący się pierścień i chorągiewka. Wołane przy rozkazie.
+	_order_marks.append([world_pos, color, Time.get_ticks_msec() / 1000.0])
+	if _order_marks.size() > 24:
+		_order_marks.remove_at(0)
+	if sound:
+		UiSound.play("order")
+
+
+func order_failed(text: String, reg: Regiment = null) -> void:
+	## Rozkaz niewykonalny: komunikat + stłumiony dźwięk "back".
+	battle.message(text, reg)
+	UiSound.play("back")
+
+
+func _draw_order_marks(xf: Transform2D, now: float) -> void:
+	var i := 0
+	while i < _order_marks.size():
+		var m: Array = _order_marks[i]
+		var age := now - float(m[2])
+		if age > ORDER_MARK_T or age < 0.0:
+			_order_marks.remove_at(i)
+			continue
+		i += 1
+		var f := age / ORDER_MARK_T
+		var sp: Vector2 = xf * (m[0] as Vector2)
+		var col: Color = m[1]
+		var a := 1.0 - f * f
+		var rad := 6.0 + 22.0 * (1.0 - (1.0 - f) * (1.0 - f))
+		draw_set_transform(sp, 0.0, Vector2(1.0, 0.55))   # pierścień leży na ziemi (spłaszczony)
+		draw_arc(Vector2.ZERO, rad, 0.0, TAU, 32, Color(0.04, 0.03, 0.02, 0.7 * a), 4.5, true)
+		draw_arc(Vector2.ZERO, rad, 0.0, TAU, 32, Color(col, a), 2.2, true)
+		draw_set_transform_matrix(Transform2D.IDENTITY)
+		# chorągiewka wbita w punkt rozkazu
+		var top := sp - Vector2(0, 20.0 * minf(1.0, f * 4.0))
+		draw_line(sp, top, Color(0.08, 0.06, 0.04, a), 2.0)
+		draw_colored_polygon(PackedVector2Array([top, top + Vector2(11, 4), top + Vector2(0, 8)]), Color(col, a))
+		draw_circle(sp, 2.5, Color(col, a))

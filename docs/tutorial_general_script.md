@@ -36,17 +36,17 @@ Kwestie w kolejności lekcji, dokładnie takie jak w grze (`scripts/tutorial.gd`
 
 ## 5. The battle line
 
-*Linia bojowa: przeciągnięcie lewym przyciskiem ustawia miejsce, front i szerokość.*
+*Linia bojowa: przeciągnięcie prawym przyciskiem ustawia miejsce, front i szerokość.*
 
-> Where a line stands matters less than where it faces - muskets only fire forward. Hold the left mouse button on the ground and drag: you draw the battle line itself. Its position, its facing and its width are all yours.
+> Where a line stands matters less than where it faces - muskets only fire forward. Hold the right mouse button on the ground and drag: you draw the battle line itself. Its position, its facing and its width are all yours.
 
-**Zadanie:** Left-drag on the ground to turn the battalion to a new facing
+**Zadanie:** Right-drag on the ground to turn the battalion to a new facing
 
 ## 6. Many at once
 
 *Zaznaczanie wielu pułków (Shift + ramka), Ctrl+A, armie pod G.*
 
-> One battalion is a skirmish; two are the beginning of an army. Hold Shift and drag a box around several regiments to select them together. Ctrl+A takes the whole army, and G binds your selection into a named army you can recall with a number key.
+> One battalion is a skirmish; two are the beginning of an army. Hold Shift and drag a box around several regiments to select them together. Ctrl+A takes every regiment you have, and G binds your selection into a named army you can recall with a number key.
 
 **Zadanie:** Hold Shift and drag a box around both infantry battalions
 
@@ -68,19 +68,19 @@ Kwestie w kolejności lekcji, dokładnie takie jak w grze (`scripts/tutorial.gd`
 
 ## 9. Feu!
 
-*Ogień: prawy klik na wroga, zamiana szeregów, ogień własny.*
+*Ogień: lewy klik na wroga, zamiana szeregów, ogień własny.*
 
-> Right-click the enemy battalion. The first order means: fire on them! Only the front rank fires; when it has fired, the second rank steps through and gives its volley while the first reloads - and so they turn, rank after rank. One warning: a ball does not ask whose coat it meets. Never fire through your own men.
+> Left-click the enemy battalion: fire on them! Only the front rank fires; when it has fired, the second rank steps through and gives its volley while the first reloads - and so they turn, rank after rank. One warning: a ball does not ask whose coat it meets. Never fire through your own men.
 
-**Zadanie:** Select your infantry and right-click the enemy line until they have fired
+**Zadanie:** Select your infantry and left-click the enemy line until they have fired
 
-## 10. Fire, steel, or my judgement
+## 10. Cold steel
 
-*Tryby walki pod T: Auto / tylko ogień / tylko walka wręcz.*
+*Walka wręcz: podwójny lewy klik na wroga.*
 
-> Press T to change how the battalion fights. Auto: it fires first and charges on your second order. Fire at will: it shoots and never charges. Melee only: it holds its fire and goes in with the bayonet at once. Choose before the enemy chooses for you.
+> One click on the enemy and your men shoot. Click twice, quickly, and they go in with the bayonet - no more volleys, only steel. A charge into a steady, unshaken line is costly; send it when the enemy wavers. Try it now - I will call them back before they reach the redcoats.
 
-**Zadanie:** With infantry selected, press T to change the fire mode
+**Zadanie:** With infantry selected, double-click the enemy battalion to charge
 
 ## 11. The flank
 
@@ -88,7 +88,7 @@ Kwestie w kolejności lekcji, dokładnie takie jak w grze (`scripts/tutorial.gd`
 
 > Écoutez bien - this is the whole art of war. A line struck in front fights back. Struck in the side it suffers half again as much, and from behind more than double. Surround a regiment on most sides and its courage runs out like water - it will throw down its arms. Take your hussars around the second enemy battalion and charge it from the side or the rear.
 
-**Zadanie:** Select the hussars, ride to the marked flank, then right-click the enemy to charge - not from the front!
+**Zadanie:** Select the hussars, ride to the marked flank, then left-click the enemy to charge - not from the front!
 
 ## 12. The square
 
@@ -100,11 +100,11 @@ Kwestie w kolejności lekcji, dokładnie takie jak w grze (`scripts/tutorial.gd`
 
 ## 13. The guns
 
-*Artyleria: wskazanie celu, ładowanie po rozstawieniu, kule koszą także swoich.*
+*Artyleria: lewy klik na cel, ładowanie po rozstawieniu, kule koszą także swoich.*
 
-> Now my favourite children. Select the battery and right-click a target. The crew lays the guns and fires - but a battery that has just unlimbered must load first, so do not expect thunder at once. Guns reach far beyond musket range and their shot bounds through rank after rank - and through friends who stand in the way.
+> Now my favourite children. Select the battery and left-click a target. The crew lays the guns and fires - but a battery that has just unlimbered must load first, so do not expect thunder at once. Guns reach far beyond musket range and their shot bounds through rank after rank - and through friends who stand in the way.
 
-**Zadanie:** Select the battery and right-click the distant enemy battalion; wait for two shots
+**Zadanie:** Select the battery and left-click the distant enemy battalion; wait for two shots
 
 ## 14. Shot, shell, canister
 

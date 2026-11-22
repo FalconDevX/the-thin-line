@@ -7,6 +7,7 @@ const MAP_SIZES := {"Small": Vector2(7200, 4800), "Medium": Vector2(9600, 6400),
 const MAP_SIZE_ORDER := ["Small", "Medium", "Large", "Huge"]
 static var chosen_size := "Large"   # przetrwa restart sceny - wybór z menu
 static var chosen_map := "Random"   # domyślnie losowy rodzaj terenu - każda bitwa na innej mapie
+static var fog_of_war := true   # mgła wojny (wybór z menu bitwy, przetrwa restart sceny)
 static var chosen_theme := "Waterloo (Summer)"   # teatr wojny i pora roku (Terrain.THEMES)
 static var chosen_scenario := "Skirmish"
 static var tutorial_mode := false   # bieżąca bitwa to samouczek (pole ćwiczeń, bierny przeciwnik, lekcje generała)
@@ -56,6 +57,11 @@ const SCENARIOS := {
 	"Skirmish": {"desc": "Field battle: two brigades meet in open country. No towns, no reinforcements.", "field": true,
 		"gold": [0, 0], "army": [["line", "line", "line", "light", "light", "grenadier", "artillery", "hussars", "dragoons"],
 			["line", "line", "line", "light", "light", "grenadier", "artillery", "hussars", "dragoons"]]},
+	# cała armia francuska: każda jednostka z FR_ORDER; przeciwnik dostaje odpowiedniki
+	"Grande Armée": {"field": true, "desc": "Every French unit on one field: fusiliers, grenadiers, all three cavalry arms and both batteries.",
+		"gold": [0, 0], "army": [
+			["fr_fusiliers", "fr_fusiliers", "fr_grenadiers", "fr_chass_cheval", "fr_dragoons", "fr_cuirassiers", "fr_art6", "fr_art12"],
+			["line", "line", "grenadier", "hussars", "dragoons", "cuirassiers", "artillery", "horse_art"]]},
 	"Conquest": {"desc": "Campaign mode: capture towns for gold and recruit new regiments.",
 		"gold": [400, 400], "army": [["line", "line", "light", "line", "artillery", "hussars"], ["line", "line", "light", "line", "artillery", "hussars"]]},
 	"Grand Battle": {"field": true, "desc": "Two full corps face each other from the first minute.",
@@ -87,7 +93,7 @@ const SCENARIOS := {
 			["guard", "guard", "grenadier", "grenadier", "rifles", "artillery", "cuirassiers", "lancers"],
 			["guard", "guard", "grenadier", "grenadier", "rifles", "artillery", "cuirassiers", "lancers"]]},
 }
-const SCENARIO_ORDER := ["Skirmish", "Grand Battle", "Cavalry Clash", "Grand Battery", "Light Troops", "Last Stand", "Offensive", "Guard Duel", "Conquest"]
+const SCENARIO_ORDER := ["Skirmish", "Grande Armée", "Grand Battle", "Cavalry Clash", "Grand Battery", "Light Troops", "Last Stand", "Offensive", "Guard Duel", "Conquest"]
 
 
 static func is_field() -> bool:
@@ -104,22 +110,31 @@ const START_GOLD := 400.0
 const MAX_QUEUE := 5
 
 const UNIT_ORDER := ["militia", "line", "light", "rifles", "grenadier", "guard", "hussars", "dragoons", "lancers", "cuirassiers", "artillery", "horse_art"]
-const NATIONS := ["France", "Britain", "Austria", "Russia", "Prussia"]
-const NATION_DIRS := ["fr", "gb", "at", "ru", "pr"]   # podkatalogi assets/units/ z portretami danej strony
+const NATIONS := ["France", "Britain", "Austria", "Russia", "Prussia", "Poland"]
+const NATION_DIRS := ["fr", "gb", "at", "ru", "pr", "pl"]   # podkatalogi assets/units/ z portretami danej strony
 # kolor płaszcza piechoty liniowej i wyłogów każdej nacji
-const NATION_COATS := [Color(0.22, 0.36, 0.86), Color(0.86, 0.18, 0.15), Color(0.92, 0.91, 0.86), Color(0.13, 0.30, 0.19), Color(0.11, 0.14, 0.33)]
-const NATION_FACINGS := [Color(0.97, 0.97, 0.97), Color(0.95, 0.85, 0.3), Color(0.75, 0.13, 0.15), Color(0.8, 0.15, 0.15), Color(0.85, 0.2, 0.18)]
+const NATION_COATS := [Color(0.22, 0.36, 0.86), Color(0.86, 0.18, 0.15), Color(0.92, 0.91, 0.86), Color(0.13, 0.30, 0.19), Color(0.11, 0.14, 0.33), Color(0.10, 0.14, 0.40)]
+const NATION_FACINGS := [Color(0.97, 0.97, 0.97), Color(0.95, 0.85, 0.3), Color(0.75, 0.13, 0.15), Color(0.8, 0.15, 0.15), Color(0.85, 0.2, 0.18), Color(0.80, 0.10, 0.26)]
 # oddziały unikalne: zamiast ogólnej jednostki danego rodzaju nacja dostaje swoją
 const NATION_SUBS := [
-	{"militia": "fr_garde_nat", "line": "fr_fusiliers", "light": "fr_chasseurs", "rifles": "fr_voltigeurs",
-		"grenadier": "fr_grenadiers", "guard": "fr_fus_gren", "hussars": "fr_hussars", "dragoons": "fr_dragoons",
-		"lancers": "fr_lancers", "cuirassiers": "fr_cuirassiers", "artillery": "fr_art8", "horse_art": "fr_horse_art"},
-	{"militia": "gb_militia", "line": "gb_line", "light": "gb_light", "rifles": "gb_95th",
-		"grenadier": "gb_grenadiers", "guard": "gb_coldstream", "hussars": "gb_hussars", "dragoons": "gb_heavy_drag",
-		"lancers": "gb_light_drag", "cuirassiers": "gb_life_guards", "artillery": "gb_art9", "horse_art": "gb_rha"},
-	{"light": "grenzer", "grenadier": "hun_grenadier", "lancers": "uhlans"},
-	{"militia": "opolchenie", "guard": "pavlov", "lancers": "cossacks", "artillery": "unicorns"},
-	{"militia": "landwehr", "light": "fusiliers", "hussars": "black_hussars", "guard": "garde_pr"},
+	{"militia": "fr_fusiliers", "line": "fr_fusiliers", "light": "fr_fusiliers", "rifles": "fr_fusiliers",
+		"grenadier": "fr_grenadiers", "guard": "fr_grenadiers", "hussars": "fr_chass_cheval", "dragoons": "fr_dragoons",
+		"lancers": "fr_chass_cheval", "cuirassiers": "fr_cuirassiers", "artillery": "fr_art6", "horse_art": "fr_art12"},
+	{"militia": "gb_line", "line": "gb_line", "light": "gb_line", "rifles": "gb_line",
+		"grenadier": "gb_grenadiers", "guard": "gb_grenadiers", "hussars": "gb_light_drag", "dragoons": "gb_heavy_drag",
+		"lancers": "gb_light_drag", "cuirassiers": "gb_life_guards", "artillery": "gb_art6", "horse_art": "gb_art9"},
+	{"militia": "at_fusiliers", "line": "at_fusiliers", "light": "at_fusiliers", "rifles": "at_fusiliers",
+		"grenadier": "at_grenadiers", "guard": "at_grenadiers", "hussars": "at_hussars", "dragoons": "at_dragoons",
+		"lancers": "at_hussars", "cuirassiers": "at_cuirassiers", "artillery": "at_art6", "horse_art": "at_art12"},
+	{"militia": "ru_musketeers", "line": "ru_musketeers", "light": "ru_musketeers", "rifles": "ru_musketeers",
+		"grenadier": "ru_grenadiers", "guard": "ru_grenadiers", "hussars": "ru_cossacks", "dragoons": "ru_dragoons",
+		"lancers": "ru_cossacks", "cuirassiers": "ru_cuirassiers", "artillery": "ru_art6", "horse_art": "ru_art12"},
+	{"militia": "pr_musketeers", "line": "pr_musketeers", "light": "pr_musketeers", "rifles": "pr_musketeers",
+		"grenadier": "pr_grenadiers", "guard": "pr_grenadiers", "hussars": "pr_hussars", "dragoons": "pr_dragoons",
+		"lancers": "pr_hussars", "cuirassiers": "pr_cuirassiers", "artillery": "pr_art6", "horse_art": "pr_art12"},
+	{"militia": "pl_fusiliers", "line": "pl_fusiliers", "light": "pl_fusiliers", "rifles": "pl_fusiliers",
+		"grenadier": "pl_grenadiers", "guard": "pl_grenadiers", "hussars": "pl_uhlans", "dragoons": "pl_chasseurs",
+		"lancers": "pl_uhlans", "cuirassiers": "pl_cuirassiers", "artillery": "pl_art6", "horse_art": "pl_art12"},
 ]
 
 
@@ -131,10 +146,19 @@ static func base_of(key: String) -> String:
 	return UNIT_TYPES[key].get("base", key)
 
 
-# Francja ma pełną listę 39 jednostek (arkusz "Francja – jednostki i statystyki"), w tej kolejności.
-const FR_ORDER := ["fr_fusiliers", "fr_chasseurs", "fr_voltigeurs", "fr_garde_nat", "fr_chass_cheval", "fr_hussars", "fr_dragoons", "fr_art6", "fr_art8", "fr_grenadiers", "fr_carabiniers", "fr_sappers", "fr_lancers", "fr_cuirassiers", "fr_carab_cheval", "fr_art12", "fr_horse_art", "fr_howitzers", "fr_yg_tirailleurs", "fr_fus_gren", "fr_marins", "fr_chass_pied", "fr_gren_pied", "fr_chass_garde", "fr_mamelukes", "fr_red_lancers", "fr_drag_imp", "fr_gren_cheval", "fr_gendarmes", "fr_art_garde", "fr_horse_art_garde", "fr_pontoniers", "fr_larrey", "fr_marshal", "fr_napoleon", "fr_pol_chevau", "fr_swiss", "fr_irish", "fr_westphal"]
-# Wielka Brytania: 38 jednostek z arkusza "Britain – units and stats", w tej kolejności.
-const GB_ORDER := ["gb_line", "gb_light", "gb_militia", "gb_light_drag", "gb_hussars", "gb_art6", "gb_art9", "gb_grenadiers", "gb_95th", "gb_60th", "gb_highlanders", "gb_marines", "gb_sappers", "gb_heavy_drag", "gb_drag_guards", "gb_scots_greys", "gb_rha", "gb_howitzers", "gb_rockets", "gb_coldstream", "gb_1st_guards", "gb_3rd_guards", "gb_guards_light", "gb_life_guards", "gb_blues", "gb_chestnut", "gb_surgeons", "gb_commissariat", "gb_general", "gb_wellington", "gb_kgl_line", "gb_kgl_light", "gb_kgl_hussars", "gb_nl_carab", "gb_brunswick", "gb_brunswick_hus", "gb_cacadores", "gb_port_line"]
+# Francja (przebudowa 2026-11-15): 8 jednostek + grenadierzy (2026-11-16). Pozostałe francuskie wpisy w UNIT_TYPES zostają tylko jako dane
+# (stare zapisy, gra sieciowa), ale nie da się ich werbować ani nie trafiają do armii startowej.
+const FR_ORDER := ["fr_fusiliers", "fr_grenadiers", "fr_chass_cheval", "fr_dragoons", "fr_cuirassiers", "fr_art6", "fr_art12"]
+# Wielka Brytania (2026-11-17): 7 jednostek - odpowiedniki francuskich; pozostałe gb_* zostają tylko jako dane.
+const GB_ORDER := ["gb_line", "gb_grenadiers", "gb_light_drag", "gb_heavy_drag", "gb_life_guards", "gb_art6", "gb_art9"]
+# Austria: 7 jednostek, każda jest odpowiednikiem francuskiej (ta sama kolejność co FR_ORDER).
+const AT_ORDER := ["at_fusiliers", "at_grenadiers", "at_hussars", "at_dragoons", "at_cuirassiers", "at_art6", "at_art12"]
+# Prusy: 7 jednostek, każda jest odpowiednikiem francuskiej (ta sama kolejność co FR_ORDER).
+const PR_ORDER := ["pr_musketeers", "pr_grenadiers", "pr_hussars", "pr_dragoons", "pr_cuirassiers", "pr_art6", "pr_art12"]
+# Rosja: 7 jednostek, każda jest odpowiednikiem francuskiej (ta sama kolejność co FR_ORDER).
+const RU_ORDER := ["ru_musketeers", "ru_grenadiers", "ru_cossacks", "ru_dragoons", "ru_cuirassiers", "ru_art6", "ru_art12"]
+# Polska (Księstwo Warszawskie): 7 jednostek, każda jest odpowiednikiem francuskiej.
+const PL_ORDER := ["pl_fusiliers", "pl_grenadiers", "pl_uhlans", "pl_chasseurs", "pl_cuirassiers", "pl_art6", "pl_art12"]
 const TIER_TABS := ["line", "elite", "guard", "support", "allies"]
 const TIER_LABELS := ["Line", "Elite", "Guard", "Support", "Allies"]
 
@@ -145,6 +169,14 @@ static func roster(nat: int) -> Array:
 		return FR_ORDER.duplicate()
 	if nat == 1:
 		return GB_ORDER.duplicate()
+	if nat == 2:
+		return AT_ORDER.duplicate()
+	if nat == 3:
+		return RU_ORDER.duplicate()
+	if nat == 4:
+		return PR_ORDER.duplicate()
+	if nat == 5:
+		return PL_ORDER.duplicate()
 	var out: Array = []
 	for k in UNIT_ORDER:
 		out.append(unit_for(nat, k))
@@ -189,6 +221,39 @@ const UNIT_TYPES := {
 	"grenzer": {"name": "Grenzer", "kind": "inf", "count": 44, "files": 20, "accuracy": 1.3, "melee": 0.95, "discipline": 0.95, "spacing": 10.0, "rank_spacing": 9.0, "walk": 14.0, "run": 30.0, "range": 240.0, "reload": 8.0, "cost": 95, "upkeep": 0.18, "time": 20.0, "city_only": false, "fmt": "%s Grenz Infantry", "base": "light", "nation": 2},
 	"hun_grenadier": {"name": "Hungarian Grenadiers", "kind": "inf", "count": 48, "files": 16, "accuracy": 1.05, "melee": 1.5, "discipline": 1.4, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.5, "cost": 250, "upkeep": 0.35, "time": 35.0, "city_only": true, "fmt": "%s Hungarian Grenadier Bn", "base": "grenadier", "nation": 2},
 	"uhlans": {"name": "Uhlans", "kind": "cav", "count": 32, "files": 15, "accuracy": 1.0, "melee": 1.55, "discipline": 1.25, "spacing": 13.0, "rank_spacing": 15.0, "walk": 32.0, "run": 68.0, "range": 0.0, "reload": 1.0, "cost": 225, "upkeep": 0.5, "time": 40.0, "city_only": false, "fmt": "%s Uhlan Regiment", "base": "lancers", "nation": 2},
+	# Austria (2026-11-17): 7 jednostek - odpowiedniki francuskich (te same koszty i liczebność); piechota twardsza w obronie, słabsza w ataku
+	"at_fusiliers": {"name": "Line Fusiliers (Kaiserlich)", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.0, "melee": 0.9, "defense": 1.1, "discipline": 1.0, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 9.0, "cost": 135, "upkeep": 0.25, "time": 26.0, "city_only": false, "charge": 0.95, "base": "line", "nation": 2, "tier": "line", "ai": 1.0, "desc": "Line, column, square; steady in defence", "pl": true},
+	"at_grenadiers": {"name": "Hungarian Grenadiers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.238, "melee": 1.286, "defense": 1.415, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.1, "base": "grenadier", "nation": 2, "tier": "elite", "ai": 0.5, "desc": "Assault infantry; very steady in defence, fatigue resistant", "pl": true, "fatigue": 0.75},
+	"at_hussars": {"name": "Hungarian Hussars", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.714, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": false, "charge": 1.161, "base": "hussars", "nation": 2, "tier": "line", "ai": 1.0, "desc": "Scouting, pursuit", "pl": true},
+	"at_dragoons": {"name": "Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 1.0, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 190, "upkeep": 0.35, "time": 31.0, "city_only": false, "charge": 1.29, "base": "dragoons", "nation": 2, "tier": "line", "ai": 1.0, "desc": "Versatile: solid charge and melee", "pl": true},
+	"at_cuirassiers": {"name": "Kürassiere", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 1.714, "defense": 1.429, "discipline": 1.225, "spacing": 14.0, "rank_spacing": 16.0, "walk": 26.4, "run": 55.2, "range": 0.0, "reload": 1.0, "cost": 290, "upkeep": 0.5, "time": 41.0, "city_only": true, "charge": 1.935, "base": "cuirassiers", "nation": 2, "tier": "elite", "ai": 0.5, "desc": "Armour: -25% damage from fire", "pl": true, "armor": 0.25},
+	"at_art6": {"name": "6-pounder Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 0.938, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 2, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}},
+	"at_art12": {"name": "12-pounder Position Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.094, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 840.0, "reload": 17.5, "cost": 270, "upkeep": 0.433, "time": 39.0, "city_only": true, "base": "artillery", "nation": 2, "tier": "elite", "ai": 0.5, "desc": "Roundshot, canister, long range", "pl": true, "power": 1.273, "gun": {"len": 1.22, "bore": 1.22, "pairs": 3}},
+	# Prusy (2026-11-17): 7 jednostek - odpowiedniki francuskich (te same koszty i liczebność); piechota bardziej zdyscyplinowana, słabsza na bagnety
+	"pr_musketeers": {"name": "Musketeers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.0, "melee": 0.9, "defense": 1.0, "discipline": 1.1, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 9.0, "cost": 135, "upkeep": 0.25, "time": 26.0, "city_only": false, "charge": 0.95, "base": "line", "nation": 4, "tier": "line", "ai": 1.0, "desc": "Line, column, square; iron discipline", "pl": true},
+	"pr_grenadiers": {"name": "Grenadiers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.238, "melee": 1.286, "defense": 1.286, "discipline": 1.35, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.1, "base": "grenadier", "nation": 4, "tier": "elite", "ai": 0.5, "desc": "Assault infantry; iron discipline, fatigue resistant", "pl": true, "fatigue": 0.75},
+	"pr_hussars": {"name": "Leib-Hussars", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.714, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": false, "charge": 1.161, "base": "hussars", "nation": 4, "tier": "line", "ai": 1.0, "desc": "Scouting, pursuit", "pl": true},
+	"pr_dragoons": {"name": "Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 1.0, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 190, "upkeep": 0.35, "time": 31.0, "city_only": false, "charge": 1.29, "base": "dragoons", "nation": 4, "tier": "line", "ai": 1.0, "desc": "Versatile: solid charge and melee", "pl": true},
+	"pr_cuirassiers": {"name": "Cuirassiers", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 1.714, "defense": 1.429, "discipline": 1.225, "spacing": 14.0, "rank_spacing": 16.0, "walk": 26.4, "run": 55.2, "range": 0.0, "reload": 1.0, "cost": 290, "upkeep": 0.5, "time": 41.0, "city_only": true, "charge": 1.935, "base": "cuirassiers", "nation": 4, "tier": "elite", "ai": 0.5, "desc": "Armour: -25% damage from fire", "pl": true, "armor": 0.25},
+	"pr_art6": {"name": "6-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 0.938, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 4, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}},
+	"pr_art12": {"name": "12-pounder Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.094, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 840.0, "reload": 17.5, "cost": 270, "upkeep": 0.433, "time": 39.0, "city_only": true, "base": "artillery", "nation": 4, "tier": "elite", "ai": 0.5, "desc": "Roundshot, canister, long range", "pl": true, "power": 1.273, "gun": {"len": 1.22, "bore": 1.22, "pairs": 3}},
+	# Rosja (2026-11-17): 7 jednostek - odpowiedniki francuskich (te same koszty i liczebność); piechota gorzej strzela, ale twardo stoi
+	"ru_musketeers": {"name": "Musketeers", "kind": "inf", "count": 54, "files": 18, "accuracy": 0.9, "melee": 1.0, "defense": 1.1, "discipline": 1.0, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 9.0, "cost": 135, "upkeep": 0.25, "time": 26.0, "city_only": false, "charge": 1.0, "base": "line", "nation": 3, "tier": "line", "ai": 1.0, "desc": "Line, column, square; poor shots, stubborn", "pl": true},
+	"ru_grenadiers": {"name": "Pavlovsk Grenadiers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.114, "melee": 1.429, "defense": 1.415, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.15, "base": "grenadier", "nation": 3, "tier": "elite", "ai": 0.5, "desc": "Assault infantry; poor shots, stubborn, fatigue resistant", "pl": true, "fatigue": 0.75},
+	"ru_cossacks": {"name": "Don Cossacks", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.714, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": false, "charge": 1.161, "base": "hussars", "nation": 3, "tier": "line", "ai": 1.0, "desc": "Scouting, pursuit", "pl": true},
+	"ru_dragoons": {"name": "Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 1.0, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 190, "upkeep": 0.35, "time": 31.0, "city_only": false, "charge": 1.29, "base": "dragoons", "nation": 3, "tier": "line", "ai": 1.0, "desc": "Versatile: solid charge and melee", "pl": true},
+	"ru_cuirassiers": {"name": "Cuirassiers", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 1.714, "defense": 1.429, "discipline": 1.225, "spacing": 14.0, "rank_spacing": 16.0, "walk": 26.4, "run": 55.2, "range": 0.0, "reload": 1.0, "cost": 290, "upkeep": 0.5, "time": 41.0, "city_only": true, "charge": 1.935, "base": "cuirassiers", "nation": 3, "tier": "elite", "ai": 0.5, "desc": "Armour: -25% damage from fire", "pl": true, "armor": 0.25},
+	"ru_art6": {"name": "6-pounder Light Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 0.938, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 3, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}},
+	"ru_art12": {"name": "12-pounder Position Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.094, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 840.0, "reload": 17.5, "cost": 270, "upkeep": 0.433, "time": 39.0, "city_only": true, "base": "artillery", "nation": 3, "tier": "elite", "ai": 0.5, "desc": "Roundshot, canister, long range", "pl": true, "power": 1.273, "gun": {"len": 1.22, "bore": 1.22, "pairs": 3}},
+	# Polska - Księstwo Warszawskie (2026-11-17): 7 jednostek - odpowiedniki francuskich; piechota gorzej strzela, ale mocniej szarżuje.
+	# Jazda celowo mocniejsza niż u innych nacji (życzenie autora gry): ułani z lancami (base "lancers") rozbijają szeregi szarżą.
+	"pl_fusiliers": {"name": "Line Fusiliers (Warsaw)", "kind": "inf", "count": 54, "files": 18, "accuracy": 0.9, "melee": 1.0, "defense": 1.0, "discipline": 1.0, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 9.0, "cost": 135, "upkeep": 0.25, "time": 26.0, "city_only": false, "charge": 1.1, "base": "line", "nation": 5, "tier": "line", "ai": 1.0, "desc": "Line, column, square; fierce bayonet charge", "pl": true},
+	"pl_grenadiers": {"name": "Grenadiers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.114, "melee": 1.429, "defense": 1.286, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.265, "base": "grenadier", "nation": 5, "tier": "elite", "ai": 0.5, "desc": "Assault infantry; fierce bayonet charge, fatigue resistant", "pl": true, "fatigue": 0.75},
+	"pl_uhlans": {"name": "Uhlans", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.45, "defense": 0.714, "discipline": 1.2, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 180, "upkeep": 0.333, "time": 28.0, "city_only": false, "charge": 1.9, "base": "lancers", "nation": 5, "tier": "line", "ai": 1.0, "desc": "Lances: the charge breaks formed ranks; scouting, pursuit", "pl": true},
+	"pl_chasseurs": {"name": "Mounted Rifles", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.4, "defense": 1.0, "discipline": 1.15, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 205, "upkeep": 0.375, "time": 31.0, "city_only": false, "charge": 1.45, "base": "dragoons", "nation": 5, "tier": "line", "ai": 1.0, "desc": "Versatile: solid charge and melee", "pl": true},
+	"pl_cuirassiers": {"name": "Cuirassiers", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 1.85, "defense": 1.429, "discipline": 1.3, "spacing": 14.0, "rank_spacing": 16.0, "walk": 26.4, "run": 55.2, "range": 0.0, "reload": 1.0, "cost": 305, "upkeep": 0.525, "time": 41.0, "city_only": true, "charge": 2.1, "base": "cuirassiers", "nation": 5, "tier": "elite", "ai": 0.5, "desc": "Armour: -25% damage from fire", "pl": true, "armor": 0.25},
+	"pl_art6": {"name": "6-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 0.938, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 5, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}},
+	"pl_art12": {"name": "12-pounder Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.094, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 840.0, "reload": 17.5, "cost": 270, "upkeep": 0.433, "time": 39.0, "city_only": true, "base": "artillery", "nation": 5, "tier": "elite", "ai": 0.5, "desc": "Roundshot, canister, long range", "pl": true, "power": 1.273, "gun": {"len": 1.22, "bore": 1.22, "pairs": 3}},
 	"opolchenie": {"name": "Opolchenie", "kind": "inf", "count": 72, "files": 24, "accuracy": 0.6, "melee": 0.85, "discipline": 0.6, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 27.0, "range": 190.0, "reload": 11.0, "cost": 60, "upkeep": 0.12, "time": 12.0, "city_only": false, "fmt": "%s Opolchenie Druzhina", "base": "militia", "nation": 3},
 	"pavlov": {"name": "Pavlov Grenadiers", "kind": "inf", "count": 60, "files": 20, "accuracy": 1.05, "melee": 1.55, "discipline": 1.75, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 220.0, "reload": 8.0, "cost": 300, "upkeep": 0.5, "time": 50.0, "city_only": true, "fmt": "%s Pavlovsky Grenadiers", "base": "guard", "nation": 3},
 	"cossacks": {"name": "Cossacks", "kind": "cav", "count": 36, "files": 18, "accuracy": 1.0, "melee": 1.05, "discipline": 0.85, "spacing": 13.0, "rank_spacing": 15.0, "walk": 38.0, "run": 80.0, "range": 0.0, "reload": 1.0, "cost": 120, "upkeep": 0.25, "time": 22.0, "city_only": false, "charge": 0.85, "fmt": "%s Don Cossack Regiment", "base": "lancers", "nation": 3},
@@ -204,10 +269,10 @@ const UNIT_TYPES := {
 	"fr_garde_nat": {"name": "National Guard", "kind": "inf", "count": 54, "files": 18, "accuracy": 0.675, "melee": 0.571, "defense": 0.714, "discipline": 0.775, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 189.0, "reload": 10.5, "cost": 80, "upkeep": 0.15, "time": 20.0, "city_only": false, "charge": 0.8, "base": "militia", "nation": 0, "tier": "line", "ai": 1.0, "desc": "+3 morale defending a town", "pl": true},
 	"fr_chass_cheval": {"name": "Chasseurs-a-Cheval", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.714, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": false, "charge": 1.161, "base": "hussars", "nation": 0, "tier": "line", "ai": 1.0, "desc": "Scouting, pursuit", "pl": true, "look": {"coat": Color(0.13, 0.32, 0.2), "hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "facing": Color(0.8, 0.15, 0.12), "plume": Color(0.15, 0.45, 0.2)}},
 	"fr_hussars": {"name": "Hussars", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.429, "defense": 0.571, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 35.2, "run": 73.6, "range": 0.0, "reload": 1.0, "cost": 170, "upkeep": 0.317, "time": 29.0, "city_only": false, "charge": 1.29, "base": "hussars", "nation": 0, "tier": "line", "ai": 1.0, "desc": "+5 charge vs routing troops", "pl": true, "look": {"coat": Color(0.55, 0.68, 0.85), "hat": "shako"}},
-	"fr_dragoons": {"name": "Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 1.0, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 190, "upkeep": 0.35, "time": 31.0, "city_only": false, "charge": 1.29, "base": "dragoons", "nation": 0, "tier": "line", "ai": 1.0, "desc": "Can dismount and fight on foot", "pl": true, "look": {"coat": Color(0.13, 0.3, 0.18), "facing": Color(0.8, 0.15, 0.12)}},
+	"fr_dragoons": {"name": "Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 1.0, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 190, "upkeep": 0.35, "time": 31.0, "city_only": false, "charge": 1.29, "base": "dragoons", "nation": 0, "tier": "line", "ai": 1.0, "desc": "Versatile: solid charge and melee", "pl": true, "look": {"coat": Color(0.13, 0.3, 0.18), "facing": Color(0.8, 0.15, 0.12)}},
 	"fr_art6": {"name": "6-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 0.938, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 0, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}},
 	"fr_art8": {"name": "8-pounder Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.0, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 700.0, "reload": 14.0, "cost": 200, "upkeep": 0.367, "time": 32.0, "city_only": false, "base": "artillery", "nation": 0, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 1.0, "gun": {"len": 1.0, "bore": 1.0}},
-	"fr_grenadiers": {"name": "Line Grenadiers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.238, "melee": 1.429, "defense": 1.286, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.15, "base": "grenadier", "nation": 0, "tier": "elite", "ai": 0.5, "desc": "Assault: +3 melee, fatigue resistant", "pl": true},
+	"fr_grenadiers": {"name": "Line Grenadiers", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.238, "melee": 1.429, "defense": 1.286, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.15, "base": "grenadier", "nation": 0, "tier": "elite", "ai": 0.5, "desc": "Assault: +3 melee, fatigue resistant", "pl": true, "fatigue": 0.75},
 	"fr_carabiniers": {"name": "Light Infantry Carabiniers", "kind": "inf", "count": 40, "files": 20, "accuracy": 1.512, "melee": 1.286, "defense": 1.0, "discipline": 1.225, "spacing": 10.0, "rank_spacing": 9.0, "walk": 15.0, "run": 32.0, "range": 252.0, "reload": 7.0, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.1, "base": "light", "nation": 0, "tier": "elite", "ai": 0.5, "desc": "Loose order, elite light infantry", "pl": true, "look": {"hat": "bearskin", "hat_col": Color(0.13, 0.10, 0.08), "plume": Color(0.9, 0.1, 0.1), "facing": Color(0.9, 0.1, 0.1)}},
 	"fr_sappers": {"name": "Sappers", "kind": "inf", "count": 27, "files": 9, "accuracy": 0.875, "melee": 1.143, "defense": 1.143, "discipline": 1.075, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 189.0, "reload": 9.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": true, "charge": 1.0, "base": "line", "nation": 0, "tier": "elite", "ai": 0.5, "desc": "Demolish fortifications, build earthworks", "pl": true, "look": {"plume": Color(0.85, 0.15, 0.12), "facing": Color(0.1, 0.1, 0.12)}},
 	"fr_lancers": {"name": "Lancers", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.714, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 215, "upkeep": 0.367, "time": 34.0, "city_only": true, "charge": 1.806, "base": "lancers", "nation": 0, "tier": "elite", "ai": 0.5, "desc": "+10 charge vs infantry, break squares", "pl": true, "look": {"coat": Color(0.13, 0.3, 0.18), "hat": "helmet", "hat_col": Color(0.85, 0.68, 0.28), "facing": Color(0.85, 0.15, 0.12), "plume": Color(0.08, 0.06, 0.05)}},
@@ -224,7 +289,7 @@ const UNIT_TYPES := {
 	"fr_chass_garde": {"name": "Horse Chasseurs of the Guard", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.857, "defense": 1.143, "discipline": 1.45, "spacing": 13.0, "rank_spacing": 15.0, "walk": 35.2, "run": 73.6, "range": 0.0, "reload": 1.0, "cost": 315, "upkeep": 0.533, "time": 44.0, "city_only": true, "charge": 1.548, "base": "hussars", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Emperor's escort: +2 morale near Napoleon", "pl": true, "look": {"coat": Color(0.13, 0.32, 0.2), "facing": Color(0.95, 0.5, 0.15), "plume": Color(0.15, 0.45, 0.2)}},
 	"fr_mamelukes": {"name": "Mamelukes", "kind": "cav", "count": 22, "files": 11, "accuracy": 1.0, "melee": 2.143, "defense": 1.0, "discipline": 1.375, "spacing": 13.0, "rank_spacing": 15.0, "walk": 35.2, "run": 73.6, "range": 0.0, "reload": 1.0, "cost": 290, "upkeep": 0.5, "time": 41.0, "city_only": true, "charge": 1.548, "base": "hussars", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Melee bonus, frighten the enemy", "pl": true, "look": {"coat": Color(0.8, 0.15, 0.13), "hat": "round", "hat_col": Color(0.95, 0.95, 0.92), "facing": Color(0.13, 0.42, 0.25), "plume": Color(0.95, 0.95, 0.95), "belts": false}},
 	"fr_red_lancers": {"name": "Red Lancers", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.714, "defense": 1.0, "discipline": 1.45, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 325, "upkeep": 0.533, "time": 44.0, "city_only": true, "charge": 2.065, "base": "lancers", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "+10 charge vs infantry, break squares", "pl": true, "look": {"coat": Color(0.82, 0.15, 0.13), "facing": Color(0.1, 0.14, 0.4), "hat_col": Color(0.82, 0.15, 0.13)}},
-	"fr_drag_imp": {"name": "Empress Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.857, "defense": 1.429, "discipline": 1.45, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 340, "upkeep": 0.55, "time": 46.0, "city_only": true, "charge": 1.677, "base": "dragoons", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Can dismount and fight on foot", "pl": true, "look": {"coat": Color(0.13, 0.3, 0.18), "facing": Color(0.93, 0.93, 0.9), "plume": Color(0.85, 0.15, 0.12)}},
+	"fr_drag_imp": {"name": "Empress Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.857, "defense": 1.429, "discipline": 1.45, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 340, "upkeep": 0.55, "time": 46.0, "city_only": true, "charge": 1.677, "base": "dragoons", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Versatile: solid charge and melee", "pl": true, "look": {"coat": Color(0.13, 0.3, 0.18), "facing": Color(0.93, 0.93, 0.9), "plume": Color(0.85, 0.15, 0.12)}},
 	"fr_gren_cheval": {"name": "Horse Grenadiers of the Guard", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 2.286, "defense": 1.714, "discipline": 1.6, "spacing": 13.0, "rank_spacing": 15.0, "walk": 26.4, "run": 55.2, "range": 0.0, "reload": 1.0, "cost": 430, "upkeep": 0.7, "time": 55.0, "city_only": true, "charge": 2.323, "base": "dragoons", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Decisive charge: +2 morale to allies after a successful charge", "pl": true, "look": {"hat": "bearskin", "hat_col": Color(0.13, 0.10, 0.08), "coat": Color(0.1, 0.12, 0.3), "facing": Color(0.95, 0.95, 0.95), "plume": Color(0.85, 0.15, 0.12), "big": 1.15}},
 	"fr_gendarmes": {"name": "Elite Gendarmes", "kind": "cav", "count": 22, "files": 11, "accuracy": 1.0, "melee": 1.714, "defense": 1.429, "discipline": 1.45, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 270, "upkeep": 0.467, "time": 39.0, "city_only": true, "charge": 1.419, "base": "dragoons", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Aura: no panic nearby", "pl": true, "aura": 0.35, "aura_r": 320.0, "look": {"hat": "bearskin", "hat_col": Color(0.13, 0.10, 0.08), "coat": Color(0.1, 0.12, 0.3), "facing": Color(0.85, 0.15, 0.12), "plume": Color(0.85, 0.15, 0.12)}},
 	"fr_art_garde": {"name": "Foot Artillery of the Guard (12-pdr)", "kind": "art", "count": 16, "files": 4, "accuracy": 1.406, "melee": 0.714, "defense": 0.714, "discipline": 1.15, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 868.0, "reload": 14.0, "cost": 380, "upkeep": 0.633, "time": 50.0, "city_only": true, "base": "artillery", "nation": 0, "tier": "guard", "ai": 0.25, "desc": "Grand battery: +10% accuracy next to another battery", "pl": true, "power": 1.364, "look": {"hat": "bearskin", "hat_col": Color(0.13, 0.10, 0.08)}, "gun": {"len": 1.22, "bore": 1.25, "pairs": 3, "polish": true}},
@@ -238,30 +303,30 @@ const UNIT_TYPES := {
 	"fr_irish": {"name": "Irish Legion", "kind": "inf", "count": 40, "files": 13, "accuracy": 1.05, "melee": 1.143, "defense": 1.0, "discipline": 1.15, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.75, "cost": 180, "upkeep": 0.333, "time": 30.0, "city_only": true, "charge": 1.05, "base": "line", "nation": 0, "tier": "allies", "ai": 0.4, "desc": "+2 morale vs Britain", "pl": true, "look": {"coat": Color(0.13, 0.4, 0.2), "facing": Color(0.92, 0.75, 0.2)}},
 	"fr_westphal": {"name": "Westphalian Infantry", "kind": "inf", "count": 54, "files": 18, "accuracy": 0.95, "melee": 0.857, "defense": 0.857, "discipline": 0.925, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 9.545, "cost": 110, "upkeep": 0.217, "time": 23.0, "city_only": false, "charge": 0.95, "base": "line", "nation": 0, "tier": "allies", "ai": 0.4, "desc": "Cheap line infantry", "pl": true, "look": {"coat": Color(0.92, 0.91, 0.86), "facing": Color(0.1, 0.12, 0.3)}},
 	# --- Wielka Brytania: 38 jednostek z arkusza "Britain – units and stats" (generowane, gen_gb.py)
-	"gb_line": {"name": "Line Infantry (Redcoats)", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.25, "melee": 0.857, "defense": 1.0, "discipline": 1.075, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 7.5, "cost": 145, "upkeep": 0.267, "time": 26.0, "city_only": false, "charge": 0.95, "base": "line", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Two-rank line: +15% firepower; square", "pl": true},
+	"gb_line": {"name": "Line Infantry (Redcoats)", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.1, "melee": 0.9, "defense": 1.0, "discipline": 1.0, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 9.0, "cost": 135, "upkeep": 0.25, "time": 26.0, "city_only": false, "charge": 0.95, "base": "line", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Steady fire: +10% accuracy; square", "pl": true},
 	"gb_light": {"name": "Light Infantry", "kind": "inf", "count": 54, "files": 27, "accuracy": 1.375, "melee": 0.857, "defense": 0.857, "discipline": 1.075, "spacing": 10.0, "rank_spacing": 9.0, "walk": 14.0, "run": 30.0, "range": 231.0, "reload": 7.159, "cost": 170, "upkeep": 0.3, "time": 29.0, "city_only": false, "charge": 0.95, "base": "light", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Loose order, square", "pl": true},
 	"gb_militia": {"name": "Militia", "kind": "inf", "count": 54, "files": 18, "accuracy": 0.72, "melee": 0.571, "defense": 0.714, "discipline": 0.775, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 189.0, "reload": 9.844, "cost": 80, "upkeep": 0.15, "time": 20.0, "city_only": false, "charge": 0.8, "base": "militia", "nation": 1, "tier": "line", "ai": 1.0, "desc": "+3 morale defending own territory", "pl": true},
-	"gb_light_drag": {"name": "Light Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.143, "defense": 0.714, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": false, "charge": 1.161, "base": "hussars", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Scouting, pursuit", "pl": true, "look": {"coat": Color(0.1, 0.12, 0.3), "hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "facing": Color(0.8, 0.15, 0.12), "plume": Color(0.95, 0.95, 0.95)}},
+	"gb_light_drag": {"name": "Light Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.714, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 33.0, "run": 69.0, "range": 0.0, "reload": 1.0, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": false, "charge": 1.161, "base": "hussars", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Scouting, pursuit", "pl": true, "look": {"coat": Color(0.1, 0.12, 0.3), "hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "facing": Color(0.8, 0.15, 0.12), "plume": Color(0.95, 0.95, 0.95)}},
 	"gb_hussars": {"name": "Hussars", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 0.571, "discipline": 1.0, "spacing": 13.0, "rank_spacing": 15.0, "walk": 35.2, "run": 73.6, "range": 0.0, "reload": 1.0, "cost": 175, "upkeep": 0.317, "time": 30.0, "city_only": false, "charge": 1.29, "base": "hussars", "nation": 1, "tier": "line", "ai": 1.0, "desc": "+5 charge vs routing troops", "pl": true, "look": {"coat": Color(0.1, 0.12, 0.3), "facing": Color(0.93, 0.93, 0.9)}},
-	"gb_art6": {"name": "6-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.0, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
-	"gb_art9": {"name": "9-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.062, "melee": 0.429, "defense": 0.429, "discipline": 0.925, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 728.0, "reload": 13.125, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": false, "base": "artillery", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister, shrapnel", "pl": true, "power": 1.055, "gun": {"len": 1.08, "bore": 1.08}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
-	"gb_grenadiers": {"name": "Grenadier Company", "kind": "inf", "count": 40, "files": 13, "accuracy": 1.43, "melee": 1.286, "defense": 1.286, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 7.159, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.1, "base": "grenadier", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Assault: +3 melee", "pl": true, "look": {"hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "plume": Color(0.95, 0.95, 0.95)}},
+	"gb_art6": {"name": "6-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 0.938, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 10.4, "run": 14.04, "range": 560.0, "reload": 10.5, "cost": 170, "upkeep": 0.333, "time": 29.0, "city_only": false, "base": "artillery", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Roundshot, canister", "pl": true, "power": 0.727, "gun": {"len": 0.82, "bore": 0.85}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
+	"gb_art9": {"name": "9-pounder Foot Battery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.094, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 840.0, "reload": 17.5, "cost": 270, "upkeep": 0.433, "time": 39.0, "city_only": true, "base": "artillery", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Round shot, shell, canister", "pl": true, "power": 1.273, "gun": {"len": 1.08, "bore": 1.08}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
+	"gb_grenadiers": {"name": "Grenadier Company", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.36, "melee": 1.286, "defense": 1.286, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 8.289, "cost": 215, "upkeep": 0.383, "time": 34.0, "city_only": true, "charge": 1.1, "base": "grenadier", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Assault: +3 melee, fatigue resistant", "pl": true, "look": {"hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "plume": Color(0.95, 0.95, 0.95)}, "fatigue": 0.75},
 	"gb_95th": {"name": "95th Rifles", "kind": "inf", "count": 40, "files": 20, "accuracy": 2.275, "melee": 0.714, "defense": 0.714, "discipline": 1.15, "spacing": 11.0, "rank_spacing": 10.0, "walk": 15.0, "run": 32.0, "range": 336.0, "reload": 10.5, "cost": 270, "upkeep": 0.467, "time": 39.0, "city_only": true, "charge": 0.85, "base": "rifles", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Baker rifle: +20% damage vs officers and gun crews; loose order", "pl": true, "fmt": "%s Bn, 95th Rifles"},
 	"gb_60th": {"name": "5/60th Rifles", "kind": "inf", "count": 40, "files": 20, "accuracy": 1.98, "melee": 0.714, "defense": 0.714, "discipline": 1.15, "spacing": 11.0, "rank_spacing": 10.0, "walk": 15.0, "run": 32.0, "range": 315.0, "reload": 10.5, "cost": 250, "upkeep": 0.433, "time": 37.0, "city_only": true, "charge": 0.85, "base": "rifles", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Rifles, loose order, hidden in woods", "pl": true, "fmt": "%s Bn, 60th Rifles", "look": {"facing": Color(0.7, 0.12, 0.12)}},
 	"gb_highlanders": {"name": "Highlanders", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.375, "melee": 1.571, "defense": 1.143, "discipline": 1.375, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 7.5, "cost": 235, "upkeep": 0.417, "time": 36.0, "city_only": true, "charge": 1.25, "base": "line", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "+3 melee; bagpipes: +1 morale to nearby allies", "pl": true, "aura": 0.15, "aura_r": 220.0, "look": {"hat": "bearskin", "hat_col": Color(0.07, 0.07, 0.07), "facing": Color(0.1, 0.12, 0.3), "plume": Color(0.85, 0.12, 0.12)}},
 	"gb_marines": {"name": "Royal Marines", "kind": "inf", "count": 40, "files": 13, "accuracy": 1.3, "melee": 1.143, "defense": 1.143, "discipline": 1.225, "spacing": 9.0, "rank_spacing": 9.0, "walk": 14.0, "run": 30.0, "range": 210.0, "reload": 7.5, "cost": 200, "upkeep": 0.367, "time": 32.0, "city_only": true, "charge": 1.0, "base": "line", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Landing party, +3 attack in towns", "pl": true, "look": {"hat": "round", "facing": Color(0.1, 0.12, 0.3)}},
 	"gb_sappers": {"name": "Royal Sappers and Miners", "kind": "inf", "count": 27, "files": 9, "accuracy": 0.95, "melee": 1.0, "defense": 1.143, "discipline": 1.075, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 189.0, "reload": 8.75, "cost": 160, "upkeep": 0.3, "time": 28.0, "city_only": true, "charge": 0.95, "base": "line", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Demolish fortifications, build earthworks", "pl": true, "look": {"facing": Color(0.1, 0.12, 0.3), "pack": false}},
-	"gb_heavy_drag": {"name": "Heavy Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.571, "defense": 1.143, "discipline": 1.15, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 250, "upkeep": 0.433, "time": 37.0, "city_only": true, "charge": 1.806, "base": "dragoons", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Heavy charge", "pl": true},
+	"gb_heavy_drag": {"name": "Heavy Dragoons", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.286, "defense": 1.0, "discipline": 1.075, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 190, "upkeep": 0.35, "time": 31.0, "city_only": false, "charge": 1.29, "base": "dragoons", "nation": 1, "tier": "line", "ai": 1.0, "desc": "Heavy charge", "pl": true},
 	"gb_drag_guards": {"name": "Dragoons of the Guard", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.714, "defense": 1.286, "discipline": 1.225, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 270, "upkeep": 0.467, "time": 39.0, "city_only": true, "charge": 1.871, "base": "dragoons", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Heavy charge", "pl": true, "look": {"facing": Color(0.1, 0.12, 0.3)}},
 	"gb_scots_greys": {"name": "Royal Scots Greys", "kind": "cav", "count": 30, "files": 15, "accuracy": 1.0, "melee": 1.714, "defense": 1.143, "discipline": 1.3, "spacing": 13.0, "rank_spacing": 15.0, "walk": 30.8, "run": 64.4, "range": 0.0, "reload": 1.0, "cost": 280, "upkeep": 0.483, "time": 40.0, "city_only": true, "charge": 2.065, "base": "dragoons", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Devastating charge; then uncontrolled pursuit (hard to recall)", "pl": true, "fmt": "%s Squadron, Royal Scots Greys", "look": {"hat": "bearskin", "hat_col": Color(0.08, 0.07, 0.06), "facing": Color(0.1, 0.12, 0.3), "plume": Color(0.95, 0.95, 0.95), "big": 1.1}},
 	"gb_rha": {"name": "Royal Horse Artillery", "kind": "art", "count": 16, "files": 4, "accuracy": 1.125, "melee": 0.714, "defense": 0.714, "discipline": 1.15, "spacing": 34.0, "rank_spacing": 7.0, "walk": 23.2, "run": 31.32, "range": 560.0, "reload": 7.5, "cost": 270, "upkeep": 0.45, "time": 39.0, "city_only": true, "base": "horse_art", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Fastest unlimbering in the game", "pl": true, "power": 0.764, "gun": {"len": 0.85, "bore": 0.9}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
-	"gb_howitzers": {"name": "5.5-inch Howitzers", "kind": "art", "count": 16, "files": 4, "accuracy": 0.875, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 630.0, "reload": 14.0, "cost": 225, "upkeep": 0.383, "time": 34.0, "city_only": true, "base": "artillery", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "High-angle fire, shrapnel", "pl": true, "power": 1.091, "shell": 0.7, "gun": {"len": 0.55, "bore": 1.55, "how": true}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
+	"gb_howitzers": {"name": "5.5-inch Howitzers", "kind": "art", "count": 16, "files": 4, "accuracy": 0.875, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 8.8, "run": 11.88, "range": 630.0, "reload": 14.0, "cost": 225, "upkeep": 0.383, "time": 34.0, "city_only": true, "base": "artillery", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "High-angle fire, shell", "pl": true, "power": 1.091, "shell": 0.7, "gun": {"len": 0.55, "bore": 1.55, "how": true}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
 	"gb_rockets": {"name": "Congreve Rockets", "kind": "art", "count": 16, "files": 4, "accuracy": 0.469, "melee": 0.429, "defense": 0.429, "discipline": 0.85, "spacing": 34.0, "rank_spacing": 7.0, "walk": 16.8, "run": 22.68, "range": 980.0, "reload": 8.4, "cost": 160, "upkeep": 0.267, "time": 28.0, "city_only": true, "base": "artillery", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Inaccurate; -2 target morale, frighten cavalry", "pl": true, "power": 0.909, "shell": 0.6, "gun": {"len": 1.3, "bore": 0.45}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
 	"gb_coldstream": {"name": "Coldstream Guards", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.8, "melee": 1.714, "defense": 1.714, "discipline": 1.525, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 6.3, "cost": 360, "upkeep": 0.6, "time": 48.0, "city_only": true, "charge": 1.2, "base": "guard", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Hold the line: +3 defense when stationary", "pl": true, "fmt": "%s Bn, Coldstream Guards", "look": {"hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "plume": Color(0.95, 0.95, 0.95), "big": 1.1}},
 	"gb_1st_guards": {"name": "1st Foot Guards", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.86, "melee": 1.857, "defense": 1.857, "discipline": 1.6, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 6.058, "cost": 405, "upkeep": 0.667, "time": 52.0, "city_only": true, "charge": 1.25, "base": "guard", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Close volley: +25% damage under 50 m", "pl": true, "fmt": "%s Bn, 1st Foot Guards", "look": {"hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "plume": Color(0.95, 0.95, 0.95), "big": 1.1}},
 	"gb_3rd_guards": {"name": "3rd Foot Guards (Scots)", "kind": "inf", "count": 54, "files": 18, "accuracy": 1.8, "melee": 1.857, "defense": 1.714, "discipline": 1.525, "spacing": 9.0, "rank_spacing": 9.0, "walk": 13.0, "run": 28.0, "range": 210.0, "reload": 6.3, "cost": 370, "upkeep": 0.617, "time": 49.0, "city_only": true, "charge": 1.25, "base": "guard", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Fortify buildings: +4 defense in buildings", "pl": true, "fmt": "%s Bn, 3rd Foot Guards", "look": {"hat": "shako", "hat_col": Color(0.08, 0.08, 0.09), "plume": Color(0.95, 0.95, 0.95), "big": 1.1}},
 	"gb_guards_light": {"name": "Guards Light Companies", "kind": "inf", "count": 40, "files": 20, "accuracy": 1.86, "melee": 1.429, "defense": 1.286, "discipline": 1.45, "spacing": 10.0, "rank_spacing": 9.0, "walk": 14.0, "run": 30.0, "range": 231.0, "reload": 6.3, "cost": 290, "upkeep": 0.5, "time": 41.0, "city_only": true, "charge": 1.1, "base": "light", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Loose order; Hougoumont: +5 defense in buildings", "pl": true, "look": {"plume": Color(0.95, 0.95, 0.95), "facing": Color(0.1, 0.12, 0.3)}},
-	"gb_life_guards": {"name": "Life Guards", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 2.143, "defense": 1.714, "discipline": 1.525, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 380, "upkeep": 0.633, "time": 50.0, "city_only": true, "charge": 2.194, "base": "dragoons", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Elite heavy cavalry", "pl": true, "fmt": "%s Life Guards", "look": {"facing": Color(0.1, 0.12, 0.3), "hat_col": Color(0.75, 0.75, 0.78), "plume": Color(0.95, 0.95, 0.95), "big": 1.1}},
+	"gb_life_guards": {"name": "Life Guards", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 1.714, "defense": 1.429, "discipline": 1.225, "spacing": 14.0, "rank_spacing": 16.0, "walk": 26.4, "run": 55.2, "range": 0.0, "reload": 1.0, "cost": 290, "upkeep": 0.5, "time": 41.0, "city_only": true, "charge": 1.935, "base": "dragoons", "nation": 1, "tier": "elite", "ai": 0.5, "desc": "Elite heavy cavalry", "pl": true, "fmt": "%s Life Guards", "look": {"facing": Color(0.1, 0.12, 0.3), "hat_col": Color(0.75, 0.75, 0.78), "plume": Color(0.95, 0.95, 0.95), "big": 1.1}, "armor": 0.25},
 	"gb_blues": {"name": "Royal Horse Guards (Blues)", "kind": "cav", "count": 26, "files": 13, "accuracy": 1.0, "melee": 2.0, "defense": 1.714, "discipline": 1.525, "spacing": 13.0, "rank_spacing": 15.0, "walk": 28.6, "run": 59.8, "range": 0.0, "reload": 1.0, "cost": 370, "upkeep": 0.617, "time": 49.0, "city_only": true, "charge": 2.129, "base": "dragoons", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Elite heavy cavalry", "pl": true, "fmt": "%s Squadron, Royal Horse Guards", "look": {"coat": Color(0.1, 0.12, 0.3), "facing": Color(0.8, 0.15, 0.12), "hat_col": Color(0.75, 0.75, 0.78), "plume": Color(0.85, 0.12, 0.12), "big": 1.1}},
 	"gb_chestnut": {"name": "Chestnut Troop RHA", "kind": "art", "count": 16, "files": 4, "accuracy": 1.25, "melee": 0.857, "defense": 0.857, "discipline": 1.3, "spacing": 34.0, "rank_spacing": 7.0, "walk": 23.2, "run": 31.32, "range": 588.0, "reload": 7.0, "cost": 340, "upkeep": 0.55, "time": 46.0, "city_only": true, "base": "horse_art", "nation": 1, "tier": "guard", "ai": 0.25, "desc": "Veteran horse battery: +10% accuracy", "pl": true, "power": 0.818, "unique": 1, "fmt": "Chestnut Troop RHA", "gun": {"len": 0.88, "bore": 0.92, "polish": true}, "look": {"coat": Color(0.1, 0.12, 0.28), "facing": Color(0.8, 0.15, 0.12)}},
 	"gb_surgeons": {"name": "Regimental Surgeons", "kind": "inf", "count": 8, "files": 4, "accuracy": 0.05, "melee": 0.143, "defense": 0.286, "discipline": 0.85, "spacing": 9.0, "rank_spacing": 9.0, "walk": 17.0, "run": 36.0, "range": 0.0, "reload": 1.0, "cost": 180, "upkeep": 0.333, "time": 30.0, "city_only": true, "charge": 0.6, "base": "line", "nation": 1, "tier": "support", "ai": 0.08, "desc": "Heal: +2% men/min to nearby units", "pl": true, "heal": 0.02, "heal_r": 380.0, "unique": 2, "look": {"hat": "bicorne", "pack": false, "belts": false, "coat": Color(0.12, 0.12, 0.14)}},
@@ -296,9 +361,12 @@ const NAME_FORMATS := [
 	{"line": "%s Infantry Regiment", "light": "%s Light Battalion", "grenadier": "%s Grenadier Bn", "guard": "%s Garde",
 		"hussars": "%s Hussar Regiment", "lancers": "%s Uhlan Regiment", "artillery": "%s Foot Battery", "militia": "%s Reserve Bn",
 		"rifles": "%s Jäger Battalion", "dragoons": "%s Dragoon Regiment", "cuirassiers": "%s Kürassier Regiment", "horse_art": "%s Horse Battery"},
+	{"line": "%s Infantry Regiment", "light": "%s Light Battalion", "grenadier": "%s Grenadier Bn", "guard": "%s Guard",
+		"hussars": "%s Uhlan Regiment", "lancers": "%s Uhlan Regiment", "artillery": "%s Foot Battery", "militia": "%s National Guard",
+		"rifles": "%s Rifle Battalion", "dragoons": "%s Mounted Rifles", "cuirassiers": "%s Cuirassier Regiment", "horse_art": "%s Horse Battery"},
 ]
 
-const TEAM_COLORS := [Color(0.22, 0.36, 0.86), Color(0.86, 0.18, 0.15), Color(0.93, 0.76, 0.16), Color(0.16, 0.6, 0.42), Color(0.16, 0.16, 0.2)]   # barwy nacji na mapie
+const TEAM_COLORS := [Color(0.22, 0.36, 0.86), Color(0.86, 0.18, 0.15), Color(0.93, 0.76, 0.16), Color(0.16, 0.6, 0.42), Color(0.16, 0.16, 0.2), Color(0.74, 0.12, 0.40)]   # barwy nacji na mapie
 const NEUTRAL_COLOR := Color(0.62, 0.62, 0.6)
 
 var map_size: Vector2 = MAP_SIZES[chosen_size]
@@ -307,6 +375,7 @@ var corpses: CorpseLayer
 var effects: Effects
 var cam: BattleCamera
 var overlay: Overlay
+var fog_war: FogOfWar
 var units_root: Node2D
 var regiments: Array[Regiment] = []
 var territory: Territory
@@ -325,7 +394,9 @@ var income := [0.0, 0.0]
 var upkeep := [0.0, 0.0]
 var _unpaid := [0.0, 0.0]
 var _name_counters := {}
-var messages: Array = []   # [tekst, czas]
+var messages: Array = []   # [tekst, czas, pułk albo null]
+var _ai_reserves_done := false
+var _restart_ask_ms := -100000
 
 var sim_time := 0.0
 var time_scale := 1.0
@@ -333,6 +404,41 @@ var paused := false
 var menu_open := false
 var stats := {"kills": [0, 0], "losses": [0, 0], "drowned": [0, 0], "captured": [0, 0], "prisoners": [0, 0], "recruited": [0, 0],
 	"earned": [0.0, 0.0], "spent": [0.0, 0.0], "peak_men": [0, 0], "battles": [0, 0]}
+var unit_stats := {}         # id pułku -> {"name", "key", "team", "kills", "lost", "start"} - zostaje także po zniszczeniu pułku
+
+
+func _unit_stat(r: Regiment) -> Dictionary:
+	var id := r.get_instance_id()
+	if not unit_stats.has(id):
+		unit_stats[id] = {"name": r.reg_name, "key": r.unit_key, "team": r.team, "kills": 0, "lost": 0, "start": r.initial_count}
+	return unit_stats[id]
+
+
+func note_kill(victim: Regiment, by: Regiment) -> void:
+	## Zabity żołnierz: strata w statystyce jego pułku i trafienie na konto pułku, który go zabił.
+	if victim.team < 0 or victim.team > 1:
+		return
+	_unit_stat(victim)["lost"] += 1
+	if by != null and is_instance_valid(by) and by.team != victim.team:
+		_unit_stat(by)["kills"] += 1
+
+
+func _ball_owner(b: Dictionary) -> Regiment:
+	var o = b.get("by")
+	return o if o != null and is_instance_valid(o) else null
+
+
+func top_units(team: int, count: int) -> Array:
+	## Najskuteczniejsze pułki strony: najwięcej zabitych wrogów (przy remisie mniejsze straty własne).
+	var out: Array = []
+	for id in unit_stats:
+		var u: Dictionary = unit_stats[id]
+		if u["team"] == team:
+			out.append(u)
+	out.sort_custom(func(a, b): return a["kills"] > b["kills"] or (a["kills"] == b["kills"] and a["lost"] < b["lost"]))
+	return out.slice(0, count)
+
+
 var stats_hist: Array = []   # przebieg bitwy: [czas, ludzie 0, ludzie 1, straty 0, straty 1] co HIST_STEP sekund
 var _hist_next := 0.5
 const HIST_STEP := 5.0
@@ -354,15 +460,27 @@ var lmb_down := false
 var box_active := false
 var box_start := Vector2.ZERO
 var rmb_down := false
-var form_active := false   # trwa przeciąganie LPM = ustawianie szyku
-var _lmb_can_form := false
+var form_active := false   # trwa przeciąganie PPM = ustawianie i rozciąganie szyku
+var path_pts := PackedVector2Array()   # trasa rysowana LPM (świat); pusta = nie rysujemy
+var _lmb_can_path := false
+var _fire_click: Array = []   # ostatni rozkaz ognia LPM: [pułki, cel, czas ms] - dwuklik zamienia go w atak wręcz
 var order_start := Vector2.ZERO
 var order_drag_now := Vector2.ZERO
 var rmb_start_screen := Vector2.ZERO
+# Alt + PPM: przesuwanie całego zaplanowanego ustawienia zaznaczonych pułków (z LPM w trakcie - obrót)
+var group_drag := false
+var _group_base: Array = []        # [[pułk, pozycja, kierunek, szerokość], ...] - ustawienie w chwili chwycenia
+var _group_pivot := Vector2.ZERO   # środek ustawienia (oś obrotu)
+var _group_grab := Vector2.ZERO    # punkt chwycenia (świat), względem którego liczy się przesunięcie
+var _group_off := Vector2.ZERO
+var _group_rot := 0.0
+var group_rotating := false
+var _group_rot_ref := 0.0          # kąt myszy wokół osi w chwili wciśnięcia LPM
+var _group_rot_base := 0.0
 
 
 static func owner_color(t: int) -> Color:
-	return TEAM_COLORS[nation(t)] if t >= 0 else NEUTRAL_COLOR
+	return GameSettings.team_color(t, TEAM_COLORS[nation(t)]) if t >= 0 else NEUTRAL_COLOR
 
 
 func _ready() -> void:
@@ -396,6 +514,9 @@ func _ready() -> void:
 	if dn >= 0 and dn + 1 < OS.get_cmdline_user_args().size():
 		var dpr := OS.get_cmdline_user_args()[dn + 1].split(",")
 		side_nation = [int(dpr[0]), int(dpr[1])]
+	if _autotest and OS.get_cmdline_user_args().has("--grandeshot"):
+		chosen_scenario = "Grande Armée"   # test: bitwa z całą armią francuską
+		side_nation = [0, 1]
 	if _autotest and OS.get_cmdline_user_args().has("--conquest"):
 		chosen_scenario = "Conquest"   # test: mapa z miastami i wioskami (zrzuty zabudowy)
 	if _autotest:
@@ -443,10 +564,14 @@ func _ready() -> void:
 	units_root = Node2D.new()
 	add_child(units_root)
 	effects = Effects.new()
+	effects.z_index = 2   # dym i błyski nad koronami drzew (korony mają z_index 1)
 	add_child(effects)
 	var fog: EdgeFog = EdgeFog.new()
 	fog.map_size = map_size
 	add_child(fog)
+	fog_war = FogOfWar.new()
+	fog_war.setup(self)
+	add_child(fog_war)
 	cam = BattleCamera.new()
 	cam.process_priority = -100   # kamera przed bitwą: widok/przezroczystość liczone z tej samej klatki (bez drgania przy zoomie)
 	cam.map_size = map_size
@@ -781,6 +906,8 @@ func _deploy_army(team: int, keys: Array, owner: int, lateral: float) -> void:
 	var art: Array = []
 	for bk in keys:
 		var key := unit_for(nation(team), bk)
+		if UNIT_TYPES[key].get("nation", nation(team)) != nation(team):
+			key = unit_for(nation(team), base_of(key))   # jednostka wpisana wprost (np. fr_*) u innej nacji - jej odpowiednik
 		match UNIT_TYPES[key]["kind"]:
 			"inf": inf.append(key)
 			"cav": cav.append(key)
@@ -814,7 +941,7 @@ func spawn_remote(id: int, team: int, key: String, reg_name: String, pos: Vector
 	## Gość: pułk utworzony na podstawie snapshotu hosta.
 	var r := Regiment.new()
 	r.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	r.setup(team, reg_name, key, pos, facing, TEAM_COLORS[nation(team)])
+	r.setup(team, reg_name, key, pos, facing, GameSettings.team_color(team, TEAM_COLORS[nation(team)]))
 	r.net_id = id
 	units_root.add_child(r)
 	regiments.append(r)
@@ -875,7 +1002,7 @@ func spawn_regiment(team: int, key: String, pos: Vector2, facing: float, owner :
 	_by_id[r.net_id] = r
 	r.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	pos = terrain.dry_spot(pos)
-	r.setup(team, _next_name(team, key), key, pos, facing, TEAM_COLORS[nation(team)])
+	r.setup(team, _next_name(team, key), key, pos, facing, GameSettings.team_color(team, TEAM_COLORS[nation(team)]))
 	units_root.add_child(r)
 	regiments.append(r)
 	return r
@@ -958,8 +1085,9 @@ static func _ordinal(n: int) -> String:
 	return "%d%s" % [n, suf]
 
 
-func message(t: String) -> void:
-	messages.append([t, Time.get_ticks_msec() / 1000.0])
+func message(t: String, reg: Regiment = null) -> void:
+	## reg: pułk, którego dotyczy komunikat (klik w komunikat przenosi do niego kamerę).
+	messages.append([t, Time.get_ticks_msec() / 1000.0, reg])
 	if messages.size() > 5:
 		messages.remove_at(0)
 
@@ -1023,16 +1151,20 @@ func _process_impl(delta: float) -> void:
 	if _cinematic:
 		_cinematic_camera()
 	_sample_history()
-	show_all = Input.is_key_pressed(KEY_SPACE)
+	# spacja w polu czatu czy adresu IP to zwykła spacja, a nie "pokaż wszystkie pułki"
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	show_all = Input.is_key_pressed(KEY_SPACE) and not (focus_owner is LineEdit or focus_owner is TextEdit)
 	if not settlements.is_empty():
 		territory.tick(delta)
 	if terrain.tree_shadows != null:
 		terrain.tree_shadows.visible = z > 0.3
 	var show := soldier_alpha > 0.01
 	var view := get_viewport().get_canvas_transform().affine_inverse() * get_viewport_rect()
+	var fog_on := fog_war != null and fog_war.active()
 	for r in regiments:
-		r.modulate.a = soldier_alpha
-		var vis := show and r.on_screen(view)
+		r.fog_a = move_toward(r.fog_a, 1.0 if (r.spotted or not fog_on) else 0.0, delta * 2.5)
+		r.modulate.a = soldier_alpha * r.fog_a
+		var vis := show and r.fog_a > 0.01 and r.on_screen(view)
 		r.visible = vis
 		if vis:
 			r.queue_redraw()
@@ -1065,7 +1197,7 @@ func _init_kernel() -> void:
 	k.set_constants({"SOLDIER_ACCEL": Regiment.SOLDIER_ACCEL, "SOLDIER_TURN": Regiment.SOLDIER_TURN,
 		"SOLDIER_ARC": Regiment.SOLDIER_ARC, "MELEE_REACH": Regiment.MELEE_REACH, "HORSE_R": Regiment.HORSE_R,
 		"HORSE_PIVOT": Regiment.HORSE_PIVOT, "HORSE_VOLTE": Regiment.HORSE_VOLTE, "HORSE_MAX_TURN": Regiment.HORSE_MAX_TURN,
-		"HORSE_DRESS": Regiment.HORSE_DRESS, "HORSE_DRESS_SPEED": Regiment.HORSE_DRESS_SPEED,
+		"HORSE_DRESS": Regiment.HORSE_DRESS, "HORSE_DRESS_SPEED": Regiment.HORSE_DRESS_SPEED, "HORSE_SIDESTEP": Regiment.HORSE_SIDESTEP,
 		"DROWN_RATE": Regiment.DROWN_RATE, "STEP_CYCLE": Regiment.STEP_CYCLE, "GALLOP_CYCLE": Regiment.GALLOP_CYCLE,
 		"GALLOP_CYCLE_CHARGE": Regiment.GALLOP_CYCLE_CHARGE, "RIDER_STUCK": Regiment.RIDER_STUCK})
 	Regiment.kernel = k
@@ -1076,8 +1208,13 @@ static func pf(key: String, t0: int) -> void:
 	perf[key] = int(perf.get(key, 0)) + Time.get_ticks_usec() - t0
 
 
+var clock_time := 0.0   # czas bitwy pokazywany graczowi: staje, gdy jest wynik (symulacja w tle toczy się dalej)
+
+
 func _simulate(dt: float) -> void:
 	sim_time += dt
+	if result_text == "":
+		clock_time += dt
 	var t0 := Time.get_ticks_usec()
 	for r in regiments:
 		r.simulate(dt)
@@ -1310,19 +1447,19 @@ func _spawn_cinematic() -> void:
 	var down := PI * 0.5
 	var fl := CINE_FLANK
 	var fr_pools := [
-		["fr_grenadiers", "fr_grenadiers", "fr_fusiliers", "fr_gren_pied", "fr_grenadiers"],
-		["fr_fusiliers", "fr_swiss", "fr_westphal", "fr_irish", "fr_fusiliers"],
-		["fr_fusiliers", "fr_chasseurs", "fr_westphal", "fr_voltigeurs", "fr_fusiliers"],
-		["fr_westphal", "fr_fusiliers", "fr_yg_tirailleurs", "fr_swiss", "fr_irish"],
-		["fr_fusiliers", "fr_fusiliers", "fr_chasseurs", "fr_westphal", "fr_swiss"],
-		["fr_fus_gren", "fr_chass_pied", "fr_gren_pied", "fr_marins", "fr_fus_gren"]]
+		["fr_fusiliers", "fr_fusiliers", "fr_fusiliers", "fr_grenadiers", "fr_fusiliers"],
+		["fr_fusiliers", "fr_grenadiers", "fr_fusiliers", "fr_fusiliers", "fr_grenadiers"],
+		["fr_fusiliers", "fr_grenadiers", "fr_fusiliers", "fr_grenadiers", "fr_fusiliers"],
+		["fr_grenadiers", "fr_fusiliers", "fr_grenadiers", "fr_fusiliers", "fr_fusiliers"],
+		["fr_fusiliers", "fr_fusiliers", "fr_grenadiers", "fr_fusiliers", "fr_grenadiers"],
+		["fr_fusiliers", "fr_fusiliers", "fr_fusiliers", "fr_fusiliers", "fr_fusiliers"]]
 	var gb_pools := [
-		["gb_line", "gb_grenadiers", "gb_coldstream", "gb_highlanders", "gb_line"],
-		["gb_line", "gb_kgl_line", "gb_95th", "gb_brunswick", "gb_60th"],
-		["gb_line", "gb_port_line", "gb_kgl_line", "gb_highlanders", "gb_line"],
-		["gb_light", "gb_line", "gb_kgl_light", "gb_marines", "gb_line"],
-		["gb_line", "gb_port_line", "gb_brunswick", "gb_line", "gb_kgl_line"],
-		["gb_coldstream", "gb_1st_guards", "gb_3rd_guards", "gb_guards_light", "gb_1st_guards"]]
+		["gb_line", "gb_grenadiers", "gb_grenadiers", "gb_grenadiers", "gb_line"],
+		["gb_line", "gb_line", "gb_line", "gb_line", "gb_line"],
+		["gb_line", "gb_line", "gb_line", "gb_grenadiers", "gb_line"],
+		["gb_line", "gb_line", "gb_line", "gb_grenadiers", "gb_line"],
+		["gb_line", "gb_line", "gb_line", "gb_line", "gb_line"],
+		["gb_grenadiers", "gb_grenadiers", "gb_grenadiers", "gb_grenadiers", "gb_grenadiers"]]
 	_cine_inf = [[], []]
 	for side in 2:
 		var sg := 1.0 if side == 0 else -1.0
@@ -1338,8 +1475,8 @@ func _spawn_cinematic() -> void:
 				r.jitter_scale = 1.8
 				_cine_inf[side][li].append(r)
 	var gy := _cine_gun_y()
-	var fr_guns := ["fr_art12", "fr_art_garde", "fr_art12", "fr_art8", "fr_art_garde", "fr_art12", "fr_howitzers"]
-	var gb_guns := ["gb_art9", "gb_rha", "gb_art9", "gb_howitzers", "gb_art9", "gb_rha", "gb_art9"]
+	var fr_guns := ["fr_art12", "fr_art6", "fr_art12", "fr_art6", "fr_art6", "fr_art12", "fr_art6"]
+	var gb_guns := ["gb_art9", "gb_art6", "gb_art9", "gb_art6", "gb_art9", "gb_art6", "gb_art9"]
 	for side in 2:
 		var xs := _cine_row_xs(7, 220.0, 320.0, 80.0)
 		for k in 7:
@@ -1349,10 +1486,10 @@ func _spawn_cinematic() -> void:
 			else:
 				spawn_regiment(1, gb_guns[k], p, down, 0)
 	# prawa flanka: 9 pułków jazdy na stronę, bezładnie rozrzucone
-	var fr_cav := ["fr_cuirassiers", "fr_carab_cheval", "fr_cuirassiers", "fr_dragoons", "fr_lancers", "fr_red_lancers",
-		"fr_hussars", "fr_chass_cheval", "fr_dragoons"]
-	var gb_cav := ["gb_scots_greys", "gb_life_guards", "gb_blues", "gb_heavy_drag", "gb_drag_guards", "gb_light_drag",
-		"gb_hussars", "gb_kgl_hussars", "gb_light_drag"]
+	var fr_cav := ["fr_cuirassiers", "fr_cuirassiers", "fr_cuirassiers", "fr_dragoons", "fr_dragoons", "fr_chass_cheval",
+		"fr_chass_cheval", "fr_chass_cheval", "fr_dragoons"]
+	var gb_cav := ["gb_heavy_drag", "gb_life_guards", "gb_life_guards", "gb_heavy_drag", "gb_heavy_drag", "gb_light_drag",
+		"gb_light_drag", "gb_light_drag", "gb_light_drag"]
 	var area := Rect2(1250.0 + fl, 300.0, 1300.0, 420.0)
 	var spots := _cine_scatter(9, area, 230.0)
 	for k in 9:
@@ -1361,22 +1498,22 @@ func _spawn_cinematic() -> void:
 	for k in 9:
 		_cine_cav_r.append(spawn_regiment(1, gb_cav[k], m + (spots[k] as Vector2) * Vector2(1, -1), down + randf_range(-0.35, 0.35), 0))
 	# lewa flanka: 6 czworoboków (3 kolumny x 2 rzędy, między kolumnami korytarze), nie w równych odstępach
-	var sq_keys := ["gb_line", "gb_highlanders", "gb_kgl_line", "gb_port_line", "gb_line", "gb_brunswick"]
+	var sq_keys := ["gb_line", "gb_grenadiers", "gb_line", "gb_line", "gb_line", "gb_line"]
 	var i := 0
 	for row in [-20.0, -400.0]:
 		for x in [-1250.0, -1700.0, -2150.0]:
 			_cine_squares.append(spawn_regiment(1, sq_keys[i], _cine_jit(m + Vector2(x - fl, row), 40.0, 35.0), down, 0))
 			i += 1
 	# kolejność: 0/3/4 uderzają na dolne czworoboki, 1/2/5/6 galopują korytarzami i obejściem, 7/8 to druga fala
-	var l_cav := ["fr_cuirassiers", "fr_chass_cheval", "fr_lancers", "fr_cuirassiers", "fr_gren_cheval", "fr_drag_imp",
-		"fr_hussars", "fr_carab_cheval", "fr_red_lancers"]
+	var l_cav := ["fr_cuirassiers", "fr_chass_cheval", "fr_dragoons", "fr_cuirassiers", "fr_cuirassiers", "fr_dragoons",
+		"fr_chass_cheval", "fr_cuirassiers", "fr_dragoons"]
 	var l_xy := [Vector2(-1700, 430), Vector2(-1475, 560), Vector2(-1925, 600), Vector2(-1250, 450), Vector2(-2150, 470),
 		Vector2(-1020, 640), Vector2(-2400, 650), Vector2(-1650, 760), Vector2(-1280, 800)]
 	for k in 9:
 		_cine_cav_l.append(spawn_regiment(0, l_cav[k], _cine_jit(m + l_xy[k] - Vector2(fl, 0), 70.0, 80.0), up + randf_range(-0.3, 0.3), 1))
 	# brytyjska jazda w odwodzie za czworobokami (tło)
 	for k in 3:
-		spawn_regiment(1, ["gb_heavy_drag", "gb_hussars", "gb_light_drag"][k], _cine_jit(m + Vector2(-1350.0 - fl - k * 420.0, -780.0), 60.0, 60.0),
+		spawn_regiment(1, ["gb_heavy_drag", "gb_light_drag", "gb_light_drag"][k], _cine_jit(m + Vector2(-1350.0 - fl - k * 420.0, -780.0), 60.0, 60.0),
 			down + randf_range(-0.3, 0.3), 0)
 	for r in regiments:
 		r.fire_at_will = true
@@ -1629,7 +1766,8 @@ func _perftest(dt: float) -> void:
 			var e := r._nearest_enemy()
 			if e != null and r.kind != "art":
 				r.order_attack(e)
-				r.order_attack(e)
+				if not OS.get_cmdline_user_args().has("--perffire"):
+					r.order_attack(e)   # drugi rozkaz = szarża; z --perffire tylko ogień (linie stoją i strzelają)
 	if DisplayServer.get_name() != "headless" and sim_time < 31.0:
 		cam.position = _cine_mid() + Vector2(0, 40)   # kamera nad starciem w centrum, jak gracz oglądający walkę
 		cam.set_zoom_instant(1.3)
@@ -1905,6 +2043,31 @@ func _autotest_shots(dt: float) -> void:
 	if OS.get_cmdline_user_args().has("--tuttest") and tutorial != null:
 		_tutorial_autoplay(dt)
 		return
+	if OS.get_cmdline_user_args().has("--fogshot"):
+		# test mgły wojny (z -- --fog): armia gracza rusza na wroga; co 5 s wypisuje, ile wrogich pułków widać,
+		# i zapisuje zrzuty fog_0..3.png (oddalenie z minimapą)
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			for r in regiments:
+				if r.team == 0:
+					r.order_move(r.center + (deploy_pos[1] - deploy_pos[0]).normalized() * 1400.0, (deploy_pos[1] - deploy_pos[0]).angle() + PI * 0.5)
+		if int(sim_time / 5.0) != int((sim_time - dt) / 5.0):
+			var seen := 0
+			var all := 0
+			for r in regiments:
+				if r.team == 1:
+					all += 1
+					seen += 1 if r.spotted else 0
+			print("fogshot t=%d enemy seen %d/%d fog=%s" % [int(sim_time), seen, all, str(fog_war.active())])
+		for k in 4:
+			var ts := 2.0 + k * 12.0
+			if sim_time >= ts - 0.5 and sim_time - dt < ts - 0.5:
+				cam.position = deploy_pos[0].lerp(deploy_pos[1], 0.5)
+				cam.set_zoom_instant(0.22 if k != 2 else 0.6)
+				if k == 2:
+					cam.position = deploy_pos[0].lerp(deploy_pos[1], 0.42)
+			if sim_time >= ts and sim_time - dt < ts:
+				get_viewport().get_texture().get_image().save_png("user://fog_%d.png" % k)
+		return
 	if OS.get_cmdline_user_args().has("--ravineshot"):
 		# test wyglądu: wąwóz z oddalenia i z bliska
 		for r in regiments:
@@ -1968,6 +2131,23 @@ func _autotest_shots(dt: float) -> void:
 				cam.set_zoom_instant([0.55, 0.55, 1.4][k])
 			if sim_time >= t0 + 1.1 and sim_time - dt < t0 + 1.1:
 				get_viewport().get_texture().get_image().save_png("user://map_zoom_%d.png" % k)
+		# góry: zbliżenia na skraj i wnętrze najbliższego masywu (jeśli mapa ma góry)
+		if sim_time >= 8.2 and not has_meta("mt_at"):
+			var best := Vector2.INF
+			for gy in range(8, 40):
+				for gx in range(8, 56):
+					var q := Vector2(map_size.x * gx / 64.0, map_size.y * gy / 48.0)
+					if terrain.is_mountain_fast(q) and not terrain.is_mountain_fast(q + Vector2(0, 260)) and best == Vector2.INF:
+						best = q
+			set_meta("mt_at", best)
+		if has_meta("mt_at") and get_meta("mt_at") != Vector2.INF:
+			for k in 2:
+				var t1 := 8.4 + k * 1.5
+				if sim_time >= t1 and sim_time < t1 + 1.0:
+					cam.position = (get_meta("mt_at") as Vector2) + Vector2(0, [80.0, -120.0][k])
+					cam.set_zoom_instant([0.5, 1.1][k])
+				if sim_time >= t1 + 1.1 and sim_time - dt < t1 + 1.1:
+					get_viewport().get_texture().get_image().save_png("user://map_mount_%d.png" % k)
 		return
 	if OS.get_cmdline_user_args().has("--lakeshot"):
 		# test wyglądu: po jednym ujęciu każdego stylu jeziora obecnego na mapie (+ zbliżenie wyspy z pomostem)
@@ -2065,6 +2245,43 @@ func _autotest_shots(dt: float) -> void:
 				cam.set_zoom_instant(0.3 if OS.get_cmdline_user_args().has("--windfar") else 2.2)   # --windfar: łan z oddalenia
 			if sim_time >= 2.2 and fi < 84 and fi != int((sim_time - dt - 2.2) / 0.1) and fi != 40 and fi != 41:
 				get_viewport().get_texture().get_image().save_png("user://wind_%02d.png" % fi)
+		return
+	if OS.get_cmdline_user_args().has("--grassshot"):
+		# test wyglądu trawy (warianty przez --grassvar N): otwarta łąka z dala od pól i lasów, dwa zbliżenia
+		for r in regiments:
+			r.visible = false
+		if not has_meta("gshot"):
+			var pick := map_size * 0.5
+			var best := -1.0
+			var gy := 400.0
+			while gy < map_size.y - 400.0:
+				var gx := 400.0
+				while gx < map_size.x - 400.0:
+					var q := Vector2(gx, gy)
+					var ok := terrain.cell_at(q) == Terrain.GRASS and terrain.farm_at(q) < 0.15
+					if ok:
+						var sc := 0.0
+						for o in [Vector2(250, 0), Vector2(-250, 0), Vector2(0, 160), Vector2(0, -160), Vector2(450, 250), Vector2(-450, -250), Vector2(450, -250), Vector2(-450, 250)]:
+							var c := terrain.cell_at(q + o)
+							if c == Terrain.GRASS and terrain.farm_at(q + o) < 0.2:
+								sc += 1.0
+						sc -= q.distance_to(map_size * 0.5) / 20000.0
+						for r in regiments:
+							if r.center.distance_to(q) < 1100.0:
+								sc -= 100.0
+						if sc > best:
+							best = sc
+							pick = q
+					gx += 100.0
+				gy += 100.0
+			set_meta("gshot", pick)
+		for k in 2:
+			var t0 := 1.5 + k * 1.5
+			if sim_time >= t0 and sim_time - dt < t0:
+				cam.position = get_meta("gshot")
+				cam.set_zoom_instant([1.3, 3.5][k])
+			if sim_time >= t0 + 0.9 and sim_time - dt < t0 + 0.9:
+				get_viewport().get_texture().get_image().save_png("user://grass_%d.png" % k)
 		return
 	if OS.get_cmdline_user_args().has("--forestshot"):
 		# test wyglądu: wnętrze lasu (dwa zbliżenia), skraj lasu i łąka z kwiatami
@@ -2170,6 +2387,481 @@ func _autotest_shots(dt: float) -> void:
 							if tt > 10.0:
 								get_tree().quit()
 				break
+		return
+	if OS.get_cmdline_user_args().has("--duel"):
+		# test balansu ognia: dwie linie stoją naprzeciw siebie (odległość po "--duel", domyślnie 150) i strzelają
+		# do siebie, aż któraś pęknie; co 5 s wypisuje stan, ludzi, morale, naboje. --skirm: Brytyjczycy w tyralierze.
+		var da := OS.get_cmdline_user_args()
+		var dd := 150.0
+		if da.find("--duel") + 1 < da.size() and da[da.find("--duel") + 1].is_valid_float():
+			dd = float(da[da.find("--duel") + 1])
+		time_scale = 4.0
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			for r0 in regiments:
+				if not r0.dead:
+					r0.order_halt()
+			var cap0: Vector2 = deploy_pos[0]
+			var fwd: Vector2 = (map_size * 0.5 - cap0).normalized()
+			var base := cap0 + fwd * 500.0 + fwd.orthogonal() * 1700.0
+			var a := spawn_regiment(0, "fr_fusiliers", base, fwd.angle())
+			var b := spawn_regiment(1, "gb_line", base + fwd * dd, fwd.angle() + PI)
+			b.commander = 99   # poza AI: test mierzy sam ogień, bez szarż i manewrów
+			for r1 in [a, b]:
+				r1.fire_at_will = true
+				r1.set_meta("no_square", true)
+			if da.has("--skirm"):
+				b.order_skirmish(true)
+			set_meta("duel", [a, b])
+		if not has_meta("duel"):
+			return
+		var du: Array = get_meta("duel")
+		var da_r: Regiment = du[0]
+		var db_r: Regiment = du[1]
+		for r2 in regiments:
+			if r2 != da_r and r2 != db_r and not r2.dead and r2.state != Regiment.State.IDLE:
+				r2.order_halt()   # reszta armii stoi z dala
+		if sim_time > 2.0 and int(sim_time / 5.0) != int((sim_time - dt) / 5.0):
+			print("duel t=%.0f FR men=%d morale=%d st=%d ammo=%.2f smoke=%.2f | GB men=%d morale=%d st=%d ammo=%.2f" % [sim_time,
+				da_r.alive_count(), int(da_r.morale), da_r.state, da_r.ammo_frac(), da_r._smoke,
+				db_r.alive_count(), int(db_r.morale), db_r.state, db_r.ammo_frac()])
+		if da_r.state == Regiment.State.ROUTING or db_r.state == Regiment.State.ROUTING or da_r.dead or db_r.dead or sim_time > 600.0:
+			print("duel END t=%.0f FR men=%d/%d st=%d | GB men=%d/%d st=%d" % [sim_time, da_r.alive_count(), da_r.initial_count, da_r.state,
+				db_r.alive_count(), db_r.initial_count, db_r.state])
+			get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--chargetest"):
+		# test: jazda szarżuje od frontu na piechotę w linii (nie w czworoboku) - ilu jeźdźców wbija się w szyk, a ilu staje
+		var ca := OS.get_cmdline_user_args()
+		var ckey: String = ca[ca.find("--chargetest") + 1] if ca.find("--chargetest") + 1 < ca.size() and UNIT_TYPES.has(ca[ca.find("--chargetest") + 1]) else "fr_dragoons"
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var cap0: Vector2 = deploy_pos[0]
+			var fwd: Vector2 = (map_size * 0.5 - cap0).normalized()
+			var c := spawn_regiment(0, ckey, cap0 + fwd * 500.0 + fwd.orthogonal() * 900.0, fwd.angle())
+			var e := spawn_regiment(1, "gb_line", cap0 + fwd * 1000.0 + fwd.orthogonal() * 900.0, fwd.angle() + PI)
+			e.fire_mode = Regiment.FIRE_MELEE
+			if ca.has("--few"):   # garstka: zostaje 5 ludzi
+				for j in range(5, e.s_hp.size()):
+					e.s_hp[j] = 0.0
+			if ca.has("--square"):
+				e.order_square(true)
+			if ca.has("--two"):   # druga jazda szarżuje z boku
+				var c2 := spawn_regiment(0, ckey, cap0 + fwd * 1000.0 + fwd.orthogonal() * 500.0, fwd.orthogonal().angle())
+				c2.set_meta("second", e)
+			if not ca.has("--square"):
+				e.set_meta("no_square", true)   # test linii: komputer nie ustawia jej w czworobok
+			set_meta("ct", [c, e, e.alive_count(), c.alive_count(), fwd])
+		if not has_meta("ct"):
+			return
+		var ct: Array = get_meta("ct")
+		var c: Regiment = ct[0]
+		var e: Regiment = ct[1]
+		var fwd: Vector2 = ct[4]
+		if sim_time >= 2.0 and sim_time - dt < 2.0:
+			c.order_attack(e, Regiment.ATTACK_CHARGE)
+			for r2 in regiments:
+				if r2.has_meta("second"):
+					r2.order_attack(e, Regiment.ATTACK_CHARGE)
+			cam.position = e.center
+			cam.zoom = Vector2(1.6, 1.6)
+		if sim_time > 2.0 and int(sim_time * 2.0) != int((sim_time - dt) * 2.0) and not c.dead and not e.dead:
+			var front := INF
+			var rear := -INF
+			for q in e.s_pos:
+				front = minf(front, q.dot(fwd))
+				rear = maxf(rear, q.dot(fwd))
+			var inside := 0
+			var past := 0
+			var moving := 0
+			var vsum := 0.0
+			for i in c.s_pos.size():
+				vsum += c.s_vel[i].length() / c.run_speed
+				var d := c.s_pos[i].dot(fwd)
+				if d > rear:
+					past += 1
+				elif d > front - 4.0:
+					inside += 1
+				if c.s_vel[i].length() > c.run_speed * 0.35:
+					moving += 1
+			print("chargetest t=%.1f state=%d through=%s mom=%.2f cav=%d v=%.2f moving=%d inside=%d past=%d | enemy=%d/%d state=%d morale=%d" % [sim_time, c.state,
+				c._charge_contact_t >= 0.0, c._momentum, c.alive_count(), vsum / maxf(1.0, c.s_pos.size()), moving, inside, past, e.alive_count(), int(ct[2]), e.state, int(e.morale)])
+		for tt in [6.0, 8.0, 10.0, 14.0]:
+			if sim_time >= tt and sim_time - dt < tt:
+				cam.position = e.centroid()
+				get_viewport().get_texture().get_image().save_png("user://charge_%d.png" % int(tt))
+		if sim_time >= 24.0:
+			get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--fordtest"):
+		# test: piechota i jazda dostają rozkaz marszu na drugi brzeg rzeki - mają iść brodem/mostem, nie wpław
+		time_scale = 6.0
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var goal: Vector2 = deploy_pos[1]
+			var picked: Array = []
+			for kd in ["inf", "cav"]:
+				for r in regiments:
+					if r.team == 0 and r.kind == kd:
+						r.order_move(goal + Vector2(0, 200.0 * picked.size()), r.facing)
+						picked.append(r)
+						break
+			set_meta("ft", picked)
+			print("fordtest rivers=%d fords=%d bridges=%d" % [terrain.rivers.size(), terrain.fords.size(), terrain.bridges.size()])
+			for r in picked:
+				print("fordtest %s waypoints=%d" % [r.unit_key, r.waypoints.size()])
+			# mapka kontrolna: głęboka woda (niebieski), zamknięte oczka siatki (ciemne), brody (zielone), trasy (czerwone)
+			var sc := 8.0
+			var im := Image.create(int(map_size.x / sc), int(map_size.y / sc), false, Image.FORMAT_RGB8)
+			im.fill(Color(0.75, 0.8, 0.65))
+			var ng: AStarGrid2D = terrain._nav_grid()
+			for y in im.get_height():
+				for x in im.get_width():
+					var q := Vector2(x + 0.5, y + 0.5) * sc
+					var deep: bool = terrain.is_deep_fast(q)
+					var solid: bool = ng.is_point_solid(Vector2i(int(q.x / Terrain.NAV), int(q.y / Terrain.NAV)))
+					if deep:
+						im.set_pixel(x, y, Color(0.1, 0.3, 0.9) if solid else Color(0.9, 0.2, 0.9))
+					elif solid:
+						im.set_pixel(x, y, Color(0.35, 0.35, 0.3))
+					elif terrain.cell_at(q) == Terrain.FORD:
+						im.set_pixel(x, y, Color(0.3, 0.8, 0.4))
+			for r in picked:
+				var prev: Vector2 = r.center
+				for w in r.waypoints:
+					var n := int(prev.distance_to(w) / 4.0) + 1
+					for k in n + 1:
+						var q2: Vector2 = prev.lerp(w, float(k) / n) / sc
+						im.set_pixel(clampi(int(q2.x), 0, im.get_width() - 1), clampi(int(q2.y), 0, im.get_height() - 1), Color(1, 0, 0))
+					prev = w
+			im.save_png("user://fordmap.png")
+		if has_meta("ft") and int(sim_time / 8.0) != int((sim_time - dt) / 8.0):
+			for r in get_meta("ft"):
+				if r.dead:
+					continue
+				var deep := 0
+				var fd := INF
+				for q in r.s_pos:
+					if terrain.is_deep_fast(q):
+						deep += 1
+				for f in terrain.fords:
+					fd = minf(fd, r.center.distance_to(f[0]))
+				print("fordtest t=%d %s state=%d in_deep_water=%d/%d dist_to_ford=%d dist_to_goal=%d" % [int(sim_time), r.unit_key, r.state, deep, r.s_pos.size(), int(fd), int(r.center.distance_to(r.move_target))])
+		if sim_time >= 240.0:
+			get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--routtest"):
+		# test: wróg ucieka od 20 s (po oknie samoczynnego pościgu), gracz każe jeździe szarżować - ma go dogonić i wykańczać
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var cap0: Vector2 = deploy_pos[0]
+			var fwd: Vector2 = (map_size * 0.5 - cap0).normalized()
+			var c := spawn_regiment(0, "fr_chass_cheval", cap0 + fwd * 600.0 + fwd.orthogonal() * 900.0, fwd.angle())
+			var e := spawn_regiment(1, "gb_line", cap0 + fwd * 1000.0 + fwd.orthogonal() * 900.0, fwd.angle())
+			e._start_rout()
+			e._rout_since = sim_time - 20.0
+			set_meta("rt", [c, e, e.alive_count()])
+		if not has_meta("rt"):
+			return
+		var rt: Array = get_meta("rt")
+		var c: Regiment = rt[0]
+		var e: Regiment = rt[1]
+		if sim_time >= 2.0 and sim_time - dt < 2.0:
+			var one: Array[Regiment] = [c]
+			_set_selection(one)
+			cam.position = c.center
+			var ev := InputEventMouseButton.new()
+			ev.button_index = MOUSE_BUTTON_LEFT
+			ev.pressed = true
+			ev.position = overlay.card_screen_pos(e)
+			print("routtest pick routing enemy ok=", pick_regiment(ev.position, 1) == e)
+			_unhandled_input(ev)
+			ev = ev.duplicate()
+			ev.pressed = false
+			_unhandled_input(ev)
+			print("routtest after click: state=", c.state, " target=", c.attack_target == e)
+		for tt in [8.0, 14.0, 22.0]:
+			if sim_time >= tt and sim_time - dt < tt:
+				print("routtest t=%d cav_state=%d enemy_state=%d enemy_alive=%d/%d dist=%d" % [int(tt), c.state, e.state, e.alive_count(), int(rt[2]), int(c.center.distance_to(e.centroid()))])
+				if tt > 20.0:
+					get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--cavform"):
+		# test jazdy: krótki przemarsz ze zwrotem o 90 stopni i ustawienie się w szyk; liczy konie idące bokiem
+		# (prędkość > 3 przy kącie między łbem a ruchem > 60 stopni) i sprawdza, jak równo stoją na końcu
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var cap0: Vector2 = deploy_pos[0]
+			var fwd: Vector2 = (map_size * 0.5 - cap0).normalized()
+			var c := spawn_regiment(0, "fr_chass_cheval", cap0 + fwd * 750.0 + fwd.orthogonal() * 1100.0, fwd.angle())
+			set_meta("cf", c)
+			set_meta("cf_side", 0)
+			cam.position = c.center + fwd * 60.0
+			cam.set_zoom_instant(2.2)
+		if not has_meta("cf"):
+			return
+		var c: Regiment = get_meta("cf")
+		var fw: Vector2 = c.forward()
+		if sim_time >= 3.0 and sim_time - dt < 3.0:
+			c.order_move(c.center + fw * 140.0 + fw.orthogonal() * 60.0, c.facing + PI * 0.5)
+		if sim_time > 3.0:
+			var side := 0
+			for i in c.s_pos.size():
+				if c.s_vel[i].length() > 3.0 and absf(angle_difference(c.s_aim[i], c.s_vel[i].angle())) > 1.05:
+					side += 1
+					if OS.get_cmdline_user_args().has("--cfdebug") and randf() < 0.01:
+						print("  side i=%d v=%.1f ang=%.2f dist=%.1f regvel=%.1f" % [i, c.s_vel[i].length(), angle_difference(c.s_aim[i], c.s_vel[i].angle()), c.s_pos[i].distance_to(c.slot_pos(i, c.s_pos.size())), c.reg_vel.length()])
+			set_meta("cf_side", int(get_meta("cf_side")) + side)
+		for tt in [6.0, 10.0, 16.0, 24.0]:
+			if sim_time >= tt and sim_time - dt < tt:
+				var dev := 0.0
+				var off := 0
+				for i in c.s_pos.size():
+					var d := c.s_pos[i].distance_to(c.slot_pos(i, c.s_pos.size()))
+					dev += d
+					if d > 6.0:
+						off += 1
+				print("cavform t=%d state=%d mean_dev=%.1f off_slot=%d/%d sideways_frames=%d" % [int(tt), c.state, dev / c.s_pos.size(), off, c.s_pos.size(), int(get_meta("cf_side"))])
+				get_viewport().get_texture().get_image().save_png("user://cavform_%d.png" % int(tt))
+				if tt > 20.0:
+					get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--inputtest"):
+		# test sterowania prawdziwymi zdarzeniami myszy: LPM na wroga = ogień, dwuklik = szarża,
+		# przeciągnięcie PPM = rozciągnięcie szyku; na koniec zrzut strzałek rozkazów
+		var mk := func(btn: int, pos: Vector2, pressed: bool, dbl := false) -> void:
+			var ev := InputEventMouseButton.new()
+			ev.button_index = btn
+			ev.position = pos
+			ev.global_position = pos
+			ev.pressed = pressed
+			ev.double_click = dbl
+			_unhandled_input(ev)
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var cap0: Vector2 = deploy_pos[0]
+			var fwd: Vector2 = (map_size * 0.5 - cap0).normalized()
+			var a := spawn_regiment(0, "fr_fusiliers", cap0 + fwd * 300.0, fwd.angle())
+			var b := spawn_regiment(0, "fr_grenadiers", cap0 + fwd * 300.0 + fwd.orthogonal() * 260.0, fwd.angle())
+			var e := spawn_regiment(1, "gb_line", cap0 + fwd * 560.0, fwd.angle() + PI)
+			e.fire_mode = Regiment.FIRE_MELEE
+			var e2 := spawn_regiment(1, "gb_line", cap0 + fwd * 520.0 - fwd.orthogonal() * 420.0, fwd.angle() + PI)
+			e2.fire_mode = Regiment.FIRE_MELEE
+			set_meta("it", [a, b, e, e2])
+			cam.position = cap0 + fwd * 420.0
+			cam.set_zoom_instant(1.0)
+		if not has_meta("it"):
+			return
+		var it: Array = get_meta("it")
+		var a: Regiment = it[0]
+		var b: Regiment = it[1]
+		var e: Regiment = it[2]
+		if sim_time >= 2.0 and sim_time - dt < 2.0:
+			var one: Array[Regiment] = [a]
+			_set_selection(one)
+			var ep := overlay.card_screen_pos(e)
+			mk.call(MOUSE_BUTTON_LEFT, ep, true)
+			mk.call(MOUSE_BUTTON_LEFT, ep, false)
+			print("inputtest click: focus=", a.focus_target == e, " state=", a.state, " attack_target=", a.attack_target != null)
+			mk.call(MOUSE_BUTTON_LEFT, ep, true, true)
+			mk.call(MOUSE_BUTTON_LEFT, ep, false)
+			print("inputtest dblclick: state=", a.state, " (2=charging) attack_target=", a.attack_target == e)
+		if sim_time >= 2.5 and sim_time - dt < 2.5:
+			var one2: Array[Regiment] = [b]
+			_set_selection(one2)
+			var f0 := b.base_files
+			var p0 := get_viewport().get_visible_rect().size * 0.5 + Vector2(-165, 120)
+			var p1 := p0 + Vector2(330, 0)
+			mk.call(MOUSE_BUTTON_RIGHT, p0, true)
+			print("inputtest rmb press at ", p0, " rmb_down=", rmb_down, " hud=", overlay.over_hud(p0))
+			var mm := InputEventMouseMotion.new()
+			mm.position = p1
+			_unhandled_input(mm)
+			print("inputtest rmb drag preview form_active=", form_active)
+			mk.call(MOUSE_BUTTON_RIGHT, p1, false)
+			print("inputtest rmb drag: files ", f0, " -> ", b._pending_files if b._pending_files > 0 else b.base_files, " state=", b.state)
+		if sim_time >= 3.4 and sim_time - dt < 3.4:
+			# trasa rysowana LPM: łuk z zaznaczonym pułkiem b
+			var one3: Array[Regiment] = [b]
+			_set_selection(one3)
+			var c0 := get_viewport().get_visible_rect().size * 0.5 + Vector2(120, 160)
+			mk.call(MOUSE_BUTTON_LEFT, c0, true)
+			for k in range(1, 13):
+				var mm2 := InputEventMouseMotion.new()
+				var ang2 := PI * float(k) / 12.0
+				mm2.position = c0 + Vector2(160.0 - cos(ang2) * 160.0, -sin(ang2) * 120.0)
+				_unhandled_input(mm2)
+			print("inputtest path preview points=", path_pts.size())
+			mk.call(MOUSE_BUTTON_LEFT, c0 + Vector2(320, 0), false)
+			print("inputtest path order: waypoints=", b.waypoints.size(), " state=", b.state)
+		if sim_time >= 4.2 and sim_time - dt < 4.2:
+			var all2: Array[Regiment] = [a, b]
+			_set_selection(all2)
+		if sim_time >= 4.4 and sim_time - dt < 4.4:
+			get_viewport().get_texture().get_image().save_png("user://input_arrows.png")
+		# przerwanie walki: gdy a walczy z e, klik na e2 ma go wyrwać ze zwarcia i skierować na e2
+		var e2: Regiment = it[3]
+		if sim_time > 4.5 and not has_meta("it_cam") and a.state == Regiment.State.MELEE:
+			set_meta("it_cam", sim_time)
+			cam.position = (a.center + e2.center) * 0.5
+		if has_meta("it_cam") and not has_meta("it_sw") and sim_time > float(get_meta("it_cam")) + 0.3:
+			set_meta("it_sw", sim_time)
+			var one4: Array[Regiment] = [a]
+			_set_selection(one4)
+			var p2 := overlay.card_screen_pos(e2)
+			print("inputtest pick e2 ok=", pick_regiment(p2, 1) == e2, " at ", p2)
+			mk.call(MOUSE_BUTTON_LEFT, p2, true)
+			mk.call(MOUSE_BUTTON_LEFT, p2, false)
+			mk.call(MOUSE_BUTTON_LEFT, p2, true, true)
+			mk.call(MOUSE_BUTTON_LEFT, p2, false)
+			print("inputtest switch: state=", a.state, " attack_target_is_e2=", a.attack_target == e2)
+		if has_meta("it_sw") and sim_time >= float(get_meta("it_sw")) + 4.0 and not has_meta("it_done"):
+			set_meta("it_done", true)
+			print("inputtest after 4s: state=", a.state, " melee_with_e=", a.melee_enemies.has(e), " melee_with_e2=", a.melee_enemies.has(e2), " dist_to_e2=", int(a.center.distance_to(e2.center)))
+			get_tree().quit()
+		if sim_time > 40.0:
+			print("inputtest: a never reached melee, state=", a.state, " e.state=", e.state, " e.morale=", int(e.morale), " e.dead=", e.dead)
+			get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--grouptest"):
+		# Alt + PPM przesuwa całe ustawienie zaznaczonych pułków, LPM w trakcie je obraca; na koniec zrzut menu sterowania
+		var mk2 := func(btn: int, pos: Vector2, pressed: bool, alt := false) -> void:
+			var ev := InputEventMouseButton.new()
+			ev.button_index = btn
+			ev.position = pos
+			ev.global_position = pos
+			ev.pressed = pressed
+			ev.alt_pressed = alt
+			_unhandled_input(ev)
+		var mv := func(pos: Vector2) -> void:
+			var ev := InputEventMouseMotion.new()
+			ev.position = pos
+			_unhandled_input(ev)
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var cap0: Vector2 = deploy_pos[0]
+			var fwd: Vector2 = (map_size * 0.5 - cap0).normalized()
+			var made: Array[Regiment] = []
+			for i in 3:
+				made.append(spawn_regiment(0, "fr_fusiliers", cap0 + fwd * 300.0 + fwd.orthogonal() * (i - 1) * 200.0, fwd.angle()))
+			set_meta("gt", made)
+			cam.position = cap0 + fwd * 400.0
+			cam.set_zoom_instant(0.7)
+		if not has_meta("gt"):
+			return
+		var gm: Array = get_meta("gt")
+		var scr := get_viewport().get_visible_rect().size * 0.5
+		if sim_time >= 2.0 and sim_time - dt < 2.0:
+			var sel: Array[Regiment] = []
+			sel.assign(gm)
+			_set_selection(sel)
+			var before: Array = gm.map(func(r): return Vector2i(r.center))
+			mk2.call(MOUSE_BUTTON_RIGHT, scr, true, true)
+			mv.call(scr + Vector2(150, -40))
+			print("grouptest drag group_drag=", group_drag, " before=", before)
+			mk2.call(MOUSE_BUTTON_LEFT, scr + Vector2(150, -40) + Vector2(200, 0), true)
+			mv.call(scr + Vector2(150, -40) + Vector2(0, 200))   # obrót o ~90°
+			print("grouptest rotate rotating=", group_rotating, " rot=", snappedf(_group_rot, 0.01))
+			set_meta("gt_shot", true)
+		if sim_time >= 2.1 and sim_time - dt < 2.1:
+			get_viewport().get_texture().get_image().save_png("user://group_preview.png")
+			mk2.call(MOUSE_BUTTON_LEFT, scr + Vector2(150, 160), false)
+			mk2.call(MOUSE_BUTTON_RIGHT, scr + Vector2(150, 160), false)
+			print("grouptest commit: ", gm.map(func(r): return [Vector2i(r.final_target()), snappedf(r._final_facing, 0.01), r.state]))
+		if sim_time >= 3.0 and sim_time - dt < 3.0:
+			menu_open = true   # menu pauzuje symulację - zrzut po czasie rzeczywistym
+			overlay.menu_tab = 0
+			get_tree().create_timer(0.5, true).timeout.connect(func() -> void:
+				get_viewport().get_texture().get_image().save_png("user://menu_controls.png")
+				get_tree().quit())
+		return
+	if OS.get_cmdline_user_args().has("--grandeshot"):
+		# test: scenariusz "Grande Armée" - skład obu armii na wyjściu i zrzut rozstawienia
+		if sim_time >= 2.0 and sim_time - dt < 2.0:
+			var mine: Array = []
+			var theirs: Array = []
+			var mid := Vector2.ZERO
+			for r in regiments:
+				if r.team == 0:
+					mine.append(r.unit_key)
+					mid += r.centroid()
+				else:
+					theirs.append(r.unit_key)
+			print("grandeshot player: ", mine)
+			print("grandeshot enemy: ", theirs)
+			cam.position = mid / maxf(1.0, mine.size())
+			cam.set_zoom_instant(0.62)
+		if sim_time >= 3.0 and sim_time - dt < 3.0:
+			get_viewport().get_texture().get_image().save_png("user://grande_deploy.png")
+			get_tree().quit()
+		return
+	if OS.get_cmdline_user_args().has("--frarmyshot"):
+		# test wyglądu: po jednym pułku z każdej z 8 jednostek Francji w rzędzie - zbliżenia, potem widok z ikonami,
+		# a na koniec klik w żołnierza (nie w ikonę) przy dalekim zoomie ma zaznaczyć pułk
+		var fr_keys: Array = roster(nation(0))   # z --dump-nations 1,0: ten sam test dla Brytyjczyków
+		if sim_time >= 1.0 and sim_time - dt < 1.0:
+			var cap0: Vector2 = deploy_pos[0]
+			var base: Vector2 = cap0 + (map_size * 0.5 - cap0).normalized() * 300.0
+			var ang: float = (map_size * 0.5 - cap0).angle()
+			var side := Vector2.from_angle(ang).orthogonal()
+			var made: Array = []
+			for i in fr_keys.size():
+				made.append(spawn_regiment(0, fr_keys[i], base + side * (i - (fr_keys.size() - 1) * 0.5) * 240.0, ang))
+			set_meta("fra", made)
+		if not has_meta("fra"):
+			return
+		var made: Array = get_meta("fra")
+		for i in made.size():
+			var r: Regiment = made[i]
+			var t0 := 4.0 + i * 1.2
+			if sim_time >= t0 and sim_time - dt < t0:
+				cam.position = r.centroid()
+				cam.set_zoom_instant(5.0 if r.kind == "inf" else 3.4)
+			if sim_time >= t0 + 0.8 and sim_time - dt < t0 + 0.8:
+				get_viewport().get_texture().get_image().save_png("user://fra_%d.png" % i)
+		var tm := 4.0 + made.size() * 1.2 + 0.5
+		if sim_time >= tm and sim_time - dt < tm:
+			var c := Vector2.ZERO
+			for r in made:
+				c += (r as Regiment).centroid()
+			cam.position = c / made.size()
+			cam.set_zoom_instant(0.5)
+		if sim_time >= tm + 0.6 and sim_time - dt < tm + 0.6:
+			# klik w żołnierza z dala od ikony
+			var tgt: Regiment = made[3]
+			var best := Vector2.ZERO
+			var bd := -1.0
+			for sp in tgt.s_pos:
+				var d := world_to_screen(sp).distance_to(overlay.card_screen_pos(tgt))
+				if d > bd:
+					bd = d
+					best = world_to_screen(sp)
+			_click_select(best, false)
+			print("frarmy click on soldier ", int(bd), "px from icon -> selected: ", selected.map(func(x): return x.unit_key))
+		if sim_time >= tm + 1.4 and sim_time - dt < tm + 1.4:
+			get_viewport().get_texture().get_image().save_png("user://fra_map.png")
+			for i in made.size():
+				var rr: Regiment = made[i]
+				var cr: Rect2 = overlay.card_rects.get(rr, Rect2())
+				var ip := overlay.card_screen_pos(rr)
+				print("frarmy unit %d %s \"%s\" card=%d,%d,%d,%d icon=%d,%d" % [i, rr.unit_key, UNIT_TYPES[rr.unit_key]["name"], cr.position.x, cr.position.y, cr.size.x, cr.size.y, ip.x, ip.y])
+			# Shift+klik w karty: klik w pierwszą, Shift+klik w piątą -> zaznaczone także te pomiędzy
+			if made.size() >= 5:
+				overlay.hud_click((overlay.card_rects[made[0]] as Rect2).get_center(), MOUSE_BUTTON_LEFT, false, false)
+				overlay.hud_click((overlay.card_rects[made[4]] as Rect2).get_center(), MOUSE_BUTTON_LEFT, true, false)
+				print("frarmy shift-range selected: ", selected.map(func(x): return x.unit_key))
+				form_army()   # dwie armie: barwy generałów na znacznikach i w dolnym pasku
+				var rest: Array[Regiment] = []
+				rest.assign(made.slice(5))
+				_set_selection(rest)
+				form_army()
+				print("frarmy army colours: ", army_color(made[0].army_id), " ", army_color(made[5].army_id))
+		# ikony na mapie: kamera po kolei na każdym pułku (zoom jak w grze z ikonami), zrzut + pozycja ikony
+		for i in made.size():
+			var ti := tm + 2.0 + i * 0.6
+			var ri: Regiment = made[i]
+			if sim_time >= ti and sim_time - dt < ti:
+				cam.position = ri.centroid()
+				cam.set_zoom_instant(0.5)
+			if sim_time >= ti + 0.4 and sim_time - dt < ti + 0.4:
+				get_viewport().get_texture().get_image().save_png("user://fra_icon_%d.png" % i)
+				var ip2 := overlay.card_screen_pos(ri)
+				print("frarmy icon %d at=%d,%d" % [i, ip2.x, ip2.y])
+		if sim_time >= tm + 2.0 + made.size() * 0.6 + 0.3:
+			get_tree().quit()
 		return
 	if OS.get_cmdline_user_args().has("--unitshot"):
 		# test wyglądu: zbliżenia na piechotę, jazdę i artylerię gracza (sprite'y żołnierzy)
@@ -2339,6 +3031,24 @@ func _autotest_shots(dt: float) -> void:
 		cam.set_zoom_instant(1.6)
 
 
+static func _foe_min_d(a: Regiment, b: Regiment) -> float:
+	## Odstęp żołnierzy dwóch wrogich pułków w zwarciu (konie potrzebują więcej miejsca).
+	var a_cav := a.kind == "cav"
+	var b_cav := b.kind == "cav"
+	return 11.0 if a_cav and b_cav else (9.5 if a_cav or b_cav else 7.0)
+
+
+static func _foe_share_a(a: Regiment, b: Regiment) -> float:
+	## Kto ustępuje (udział pułku a w rozsunięciu): zwarty czworobok trzyma miejsce, jazda odbija się od piechoty.
+	var a_cav := a.kind == "cav"
+	var b_cav := b.kind == "cav"
+	if a_cav and not b_cav:
+		return 0.9 if b.square else 0.65
+	elif b_cav and not a_cav:
+		return 0.1 if a.square else 0.35
+	return 0.5
+
+
 func _separate_foes() -> void:
 	## Żołnierze wrogich pułków nie przenikają przez siebie: konie odbijają się od koni, jeźdźcy nie wjeżdżają
 	## w czworobok, tylko krążą wokół niego. Liczone tylko dla par pułków, które naprawdę się stykają, i tylko
@@ -2358,6 +3068,14 @@ func _separate_foes() -> void:
 			var b := e if a == r else r
 			pairs[Vector2i(a.get_instance_id(), b.get_instance_id())] = [a, b]
 	if pairs.is_empty():
+		return
+	if Regiment.kernel != null:
+		# C++ sam liczy prostokąty, strefę styku i listy żołnierzy - tu tylko kto z kim i kto ustępuje
+		for pr in pairs.values():
+			var ka: Regiment = pr[0]
+			var kb: Regiment = pr[1]
+			var kmd := _foe_min_d(ka, kb)
+			Regiment.kernel.separate_pair(ka, kb, kmd, _foe_share_a(ka, kb), 6.0)
 		return
 	var rects := {}
 	for pr in pairs.values():
@@ -2382,20 +3100,10 @@ func _separate_foes() -> void:
 				ib.append(j)
 		if ib.is_empty():
 			continue
-		var a_cav := a.kind == "cav"
-		var b_cav := b.kind == "cav"
-		var min_d := 11.0 if a_cav and b_cav else (9.5 if a_cav or b_cav else 7.0)
+		var min_d := _foe_min_d(a, b)
 		var md2 := min_d * min_d
-		# kto ustępuje: zwarty czworobok trzyma miejsce, jazda odbija się od piechoty
-		var sa := 0.5
-		if a_cav and not b_cav:
-			sa = 0.9 if b.square else 0.65
-		elif b_cav and not a_cav:
-			sa = 0.1 if a.square else 0.35
+		var sa := _foe_share_a(a, b)
 		var sb := 1.0 - sa
-		if Regiment.kernel != null:
-			Regiment.kernel.separate_pair(a, b, min_d, sa, 6.0)
-			continue
 		for i in ia:
 			var p := a.s_pos[i]
 			for j in ib:
@@ -2410,45 +3118,83 @@ func _separate_foes() -> void:
 			a.s_pos[i] = p
 
 
+# _push_apart: prostokąty pułków w płaskich tablicach (bez tablic w tablicy i alokacji na każdą parę)
+var _pa_c := PackedVector2Array()
+var _pa_f := PackedVector2Array()
+var _pa_hw := PackedFloat32Array()
+var _pa_hd := PackedFloat32Array()
+var _pa_reach := PackedFloat32Array()
+var _pa_sorted: Array = [PackedFloat64Array(), PackedFloat64Array()]   # na stronę: floor(x) * 1024 + indeks, rosnąco
+var _pa_maxr := PackedFloat32Array([0.0, 0.0])
+var _pa_all := false
+
+
+static func _pa_key(x: float) -> float:
+	## Klucz sortowania pułku wzdłuż x: (floor(x) + 65536) * 1024 (+ indeks pułku w młodszych bitach).
+	return (floorf(clampf(x, -65000.0, 1.0e6)) + 65536.0) * 1024.0
+
+
 func _push_apart(dt: float) -> void:
 	## Sojusznicze pułki nie stoją jeden na drugim. Każdy pułk to prostokąt (front x głębokość) - stojące
 	## rozsuwają się wzdłuż osi najmniejszego nachodzenia; maszerujący przepuszcza się przez stojących,
 	## ale nie zatrzyma się na cudzym miejscu.
+	## Pary tylko w obrębie jednej strony i tylko sąsiedzi wzdłuż osi x (posortowane środki) - zamiast każdy z każdym.
 	var n := regiments.size()
-	var rects: Array = []
-	rects.resize(n)
+	_pa_all = n > 1023   # indeksy nie mieszczą się w kluczu sortowania (nie zdarza się w praktyce): wszyscy z każdym
+	_pa_c.resize(n)
+	_pa_f.resize(n)
+	_pa_hw.resize(n)
+	_pa_hd.resize(n)
+	_pa_reach.resize(n)
+	_pa_maxr[0] = 0.0
+	_pa_maxr[1] = 0.0
+	var keys: Array = [PackedFloat64Array(), PackedFloat64Array()]
 	for i in n:
 		var r := regiments[i]
 		var f := r.forward()
-		var hw := r.formation_width() * 0.5 + (16.0 if r.kind == "art" else 7.0)
-		var hd := r.formation_depth() * 0.5 + (22.0 if r.kind == "art" else 7.0)
+		var fwd_w := r.formation_width()
+		var fwd_d := r.formation_depth()
+		var hw := fwd_w * 0.5 + (16.0 if r.kind == "art" else 7.0)
+		var hd := fwd_d * 0.5 + (22.0 if r.kind == "art" else 7.0)
 		if r.square:
 			hd = hw
-		var c := r.center - f * (r.formation_depth() * 0.5) if not r.square else r.center
+		var c := r.center - f * (fwd_d * 0.5) if not r.square else r.center
 		if r.kind == "art" and r.limber_u >= 1.0:
 			c -= f * 40.0   # zaprzęgi z działami ciągną się za linią baterii
 			hd += 42.0
-		rects[i] = [c, f, hw, hd, maxf(hw, hd) * 1.5]
+		_pa_c[i] = c
+		_pa_f[i] = f
+		_pa_hw[i] = hw
+		_pa_hd[i] = hd
+		var reach := maxf(hw, hd) * 1.5
+		_pa_reach[i] = reach
+		if r.team == 0 or r.team == 1:
+			_pa_maxr[r.team] = maxf(_pa_maxr[r.team], reach)
+			keys[r.team].append(_pa_key(c.x) + float(i))
+	for t in 2:
+		keys[t].sort()
+	_pa_sorted = keys
+	var cand := PackedInt32Array()
 	# Maszerujący pułk (zwłaszcza bateria z zaprzęgami) nie przechodzi PRZEZ sojuszników: zsuwa się w bok
 	# i mija ich skrzydłem, a stojący robią mu trochę miejsca. Dwa maszerujące mijają się bokami.
 	for i in n:
 		var a := regiments[i]
 		if a.state != Regiment.State.MOVING or a.dead or a._direct or a.reg_vel.length_squared() < 4.0:
 			continue
-		var ra: Array = rects[i]
+		var ca := _pa_c[i]
 		var v := a.reg_vel.normalized()
-		for j in n:
+		_pa_near(i, a.team, cand)
+		for j in cand:
 			var b := regiments[j]
 			if i == j or a.team != b.team or b.dead or b._direct:
 				continue
 			if b.state == Regiment.State.ROUTING or b.state == Regiment.State.CHARGING:
 				continue
-			var rb: Array = rects[j]
-			var dv: Vector2 = ra[0] - rb[0]
-			var reach: float = ra[4] + rb[4]
+			var dv: Vector2 = ca - _pa_c[j]
+			var reach: float = _pa_reach[i] + _pa_reach[j]
 			if absf(dv.x) > reach or absf(dv.y) > reach:
 				continue
-			var mtv := _rect_overlap(ra, rb)
+			var mtv := _rect_overlap_p(i, j)
 			if mtv == Vector2.ZERO:
 				continue
 			# tylko w bok względem kierunku marszu - pułk nie jest zatrzymywany ani cofany
@@ -2471,19 +3217,19 @@ func _push_apart(dt: float) -> void:
 		var a := regiments[i]
 		if a.state != Regiment.State.IDLE or a.dead or a.kind == "art":
 			continue   # rozłożona bateria stoi: przetaczanie dział przerywałoby ogień
-		var ra: Array = rects[i]
-		for j in n:
+		var ca := _pa_c[i]
+		_pa_near(i, a.team, cand)
+		for j in cand:
 			var b := regiments[j]
 			if i == j or a.team != b.team or b.dead:
 				continue
 			if b.state != Regiment.State.IDLE and b.state != Regiment.State.MELEE:
 				continue
-			var rb: Array = rects[j]
-			var dv: Vector2 = ra[0] - rb[0]
-			var reach: float = ra[4] + rb[4]
+			var dv: Vector2 = ca - _pa_c[j]
+			var reach: float = _pa_reach[i] + _pa_reach[j]
 			if absf(dv.x) > reach or absf(dv.y) > reach:
 				continue
-			var mtv := _rect_overlap(ra, rb)
+			var mtv := _rect_overlap_p(i, j)
 			if mtv == Vector2.ZERO:
 				continue
 			# dwa stojące dzielą przesunięcie; walczący nie ustępuje
@@ -2491,6 +3237,52 @@ func _push_apart(dt: float) -> void:
 			var step := mtv * share
 			a.center += step.limit_length(maxf(28.0 * dt, 0.0))
 			a.move_target = a.center
+
+
+func _pa_near(i: int, team: int, out: PackedInt32Array) -> void:
+	## Pułki tej samej strony, których środek prostokąta leży w pasie x ± (zasięg i + największy zasięg strony),
+	## w kolejności listy pułków (jak dawna pętla po wszystkich).
+	out.clear()
+	if _pa_all or (team != 0 and team != 1):
+		for j in regiments.size():
+			out.append(j)   # strona spoza 0/1 (nie występuje): po staremu wszyscy
+		return
+	var keys: PackedFloat64Array = _pa_sorted[team]
+	var span := _pa_reach[i] + _pa_maxr[team] + 2.0
+	var x := _pa_c[i].x
+	var k := keys.bsearch(_pa_key(x - span))
+	var hi := _pa_key(x + span) + 1024.0
+	while k < keys.size() and keys[k] < hi:
+		out.append(int(keys[k]) % 1024)
+		k += 1
+	out.sort()
+
+
+func _rect_overlap_p(i: int, j: int) -> Vector2:
+	## _rect_overlap na płaskich tablicach _pa_* (bez tworzenia tablicy osi przy każdym wywołaniu).
+	var af := _pa_f[i]
+	var bf := _pa_f[j]
+	var ar := Vector2(-af.y, af.x)
+	var br := Vector2(-bf.y, bf.x)
+	var d := _pa_c[i] - _pa_c[j]
+	var ahw := _pa_hw[i]
+	var ahd := _pa_hd[i]
+	var bhw := _pa_hw[j]
+	var bhd := _pa_hd[j]
+	var best := INF
+	var out := Vector2.ZERO
+	for k in 4:
+		var axis: Vector2 = af if k == 0 else (ar if k == 1 else (bf if k == 2 else br))
+		var pa := absf(af.dot(axis)) * ahd + absf(ar.dot(axis)) * ahw
+		var pb := absf(bf.dot(axis)) * bhd + absf(br.dot(axis)) * bhw
+		var dist := d.dot(axis)
+		var pen := pa + pb - absf(dist)
+		if pen <= 0.0:
+			return Vector2.ZERO
+		if pen < best:
+			best = pen
+			out = axis * (pen * (1.0 if dist >= 0.0 else -1.0))
+	return out
 
 
 static func _rect_overlap(a: Array, b: Array) -> Vector2:
@@ -2519,14 +3311,33 @@ static func _rect_overlap(a: Array, b: Array) -> Vector2:
 
 # ------------------------------------------------------------------ kule armatnie
 
-func spawn_ball(from: Vector2, impact: Vector2, team: int, shell_chance := 0.3, power := 1.0) -> void:
+func spawn_ball(from: Vector2, impact: Vector2, team: int, shell_chance := 0.3, power := 1.0, by: Regiment = null) -> void:
 	var d := impact - from
 	var dist := maxf(d.length(), 1.0)
 	balls.append({"pos": from, "dir": d / dist, "fly": dist, "flown": 0.0, "roll": randf_range(140.0, 230.0) * power,
-		"speed": 380.0, "team": team, "lift": 0.0, "kills": 0, "shell": randf() < shell_chance, "fuse": -1.0})
+		"speed": 380.0, "team": team, "lift": 0.0, "kills": 0, "shell": randf() < shell_chance, "fuse": -1.0, "by": by})
+
+
+var _bh_ready := false                 # rozmiary pułków dla trafień kul (raz na _update_balls, przy pierwszej potrzebie)
+var _bh_c := PackedVector2Array()
+var _bh_wd := PackedFloat32Array()     # formation_width() + formation_depth()
+
+
+func _ball_bounds() -> void:
+	## Środki i rozmiary pułków liczone raz na krok kul, a nie dla każdej kuli i każdego pułku od nowa
+	## (w trakcie _update_balls pułki się nie ruszają, a trafienia nie zmieniają liczby żołnierzy w szyku).
+	_bh_ready = true
+	var n := regiments.size()
+	_bh_c.resize(n)
+	_bh_wd.resize(n)
+	for i in n:
+		var r := regiments[i]
+		_bh_c[i] = r.center
+		_bh_wd[i] = r.formation_width() + r.formation_depth()
 
 
 func _update_balls(dt: float) -> void:
+	_bh_ready = false
 	var keep: Array = []
 	for b in balls:
 		var step: float = b["speed"] * dt
@@ -2558,6 +3369,8 @@ func _update_balls(dt: float) -> void:
 			b["pos"] += dir * step
 			var t: float = clampf(b["flown"] / b["fly"], 0.0, 1.0)
 			b["lift"] = sin(t * PI) * minf(b["fly"] * 0.06, 40.0)
+			if not b["shell"] and t > 0.6 and t < 1.0 and b["lift"] < 4.0:
+				_ball_hits(b, 4.0)   # na końcu toru kula leci na wysokości człowieka i zabiera tych, nad którymi przelatuje
 			if b["flown"] >= b["fly"]:
 				b["lift"] = 0.0
 				if terrain.is_water(b["pos"]):
@@ -2597,15 +3410,20 @@ func _shell_burst(b: Dictionary) -> void:
 	## Wybuch granatu: odłamki w promieniu ~40 px, szansa trafienia maleje z odległością; mocno bije w morale.
 	var p: Vector2 = b["pos"]
 	const R := 42.0
-	for r in regiments:
-		if r.center.distance_to(p) > r.formation_width() + r.formation_depth() + 90.0:
+	if not _bh_ready:
+		_ball_bounds()
+	for ri in regiments.size():
+		if _bh_c[ri].distance_to(p) > _bh_wd[ri] + 90.0:
 			continue
+		var r := regiments[ri]
 		var hit := false
 		var kills := 0
-		for j in r.s_pos.size():
-			var d := r.s_pos[j].distance_to(p)
-			if r.s_hp[j] > 0.0 and d < R and randf() < 0.75 * (1.0 - d / R) + 0.1:
-				r.damage(j, randf_range(60.0, 220.0))
+		var sp := r.s_pos
+		for j in sp.size():
+			var d := sp[j].distance_to(p)
+			# kirasy łapią część odłamków (mniej niż kul muszkietowych); tyraliera w rozsypce mniej obrywa
+			if r.s_hp[j] > 0.0 and d < R and randf() < (0.75 * (1.0 - d / R) + 0.1) * (1.0 - r.armor * 0.6):
+				r.damage(j, randf_range(60.0, 220.0), _ball_owner(b))
 				hit = true
 				kills += 1
 				if kills >= 8:
@@ -2616,14 +3434,20 @@ func _shell_burst(b: Dictionary) -> void:
 
 func _ball_hits(b: Dictionary, radius: float) -> void:
 	var p: Vector2 = b["pos"]
-	for r in regiments:
-		if r.team == b["team"] and float(b["flown"]) < 90.0:
-			continue   # własna bateria tuż przy wylocie; dalej kula kosi każdego, kto stoi na drodze - także swoich
-		if r.center.distance_to(p) > r.formation_width() + r.formation_depth() + 80.0:
+	if not _bh_ready:
+		_ball_bounds()
+	var own_skip := float(b["flown"]) < 90.0
+	var bteam: int = b["team"]
+	for ri in regiments.size():
+		if _bh_c[ri].distance_to(p) > _bh_wd[ri] + 80.0:
 			continue
-		for j in r.s_pos.size():
-			if r.s_hp[j] > 0.0 and r.s_pos[j].distance_to(p) < radius and randf() < 0.8:
-				r.damage(j, 250.0)
+		var r := regiments[ri]
+		if own_skip and r.team == bteam:
+			continue   # własna bateria tuż przy wylocie; dalej kula kosi każdego, kto stoi na drodze - także swoich
+		var sp := r.s_pos
+		for j in sp.size():
+			if r.s_hp[j] > 0.0 and sp[j].distance_to(p) < radius and randf() < 0.8:
+				r.damage(j, 250.0, _ball_owner(b))
 				r.morale -= 1.5 / r.discipline
 				b["kills"] += 1
 				if b["kills"] >= 7:
@@ -2819,6 +3643,29 @@ func army_name(id: int) -> String:
 	return armies.get(id, "Reserve")
 
 
+# barwy armii: generał dostaje losowo jedną z nich (inną niż pozostałe armie); pułki armii noszą ją na znaczniku i kartach
+const ARMY_PALETTE := [Color(0.86, 0.20, 0.18), Color(0.95, 0.55, 0.12), Color(0.96, 0.82, 0.16), Color(0.55, 0.80, 0.20),
+	Color(0.16, 0.62, 0.30), Color(0.12, 0.70, 0.66), Color(0.25, 0.68, 0.95), Color(0.20, 0.38, 0.88),
+	Color(0.48, 0.34, 0.86), Color(0.74, 0.32, 0.82), Color(0.93, 0.36, 0.62), Color(0.60, 0.38, 0.20),
+	Color(0.93, 0.93, 0.90), Color(0.16, 0.16, 0.18)]
+var army_colors := {}     # id armii -> kolor
+
+
+func army_color(id: int) -> Color:
+	## Kolor armii; rezerwa (i nieistniejąca armia) - przezroczysty.
+	if not armies.has(id):
+		return Color(0, 0, 0, 0)
+	if not army_colors.has(id):
+		var free: Array = []
+		for c in ARMY_PALETTE:
+			if not army_colors.values().has(c):
+				free.append(c)
+		if free.is_empty():
+			free = ARMY_PALETTE.duplicate()
+		army_colors[id] = free[randi() % free.size()]
+	return army_colors[id]
+
+
 func army_groups() -> Array:
 	## [[id, [pułki]], ...] - armie w kolejności tworzenia, na końcu rezerwa.
 	var by_id := {}
@@ -2890,8 +3737,42 @@ func toggle_square() -> void:
 		if r.team == 0 and r.kind == "inf":
 			inf.append(r)
 			all_sq = all_sq and r.square
+	if inf.is_empty():
+		_order_failed("Square: select infantry first")
+		return
 	for r in inf:
 		r.order_square(not all_sq)
+	_order_ok()
+	message("Form square!" if not all_sq else "Re-form line")
+
+
+func toggle_skirmish() -> void:
+	## K: zaznaczona piechota rozsypuje się w tyralierę (albo wraca do zwartego szyku).
+	var inf: Array[Regiment] = []
+	var all_sk := true
+	for r in selected:
+		if r.team == 0 and r.kind == "inf":
+			inf.append(r)
+			all_sk = all_sk and r.skirmish
+	if inf.is_empty():
+		_order_failed("Skirmish order: select infantry first")
+		return
+	for r in inf:
+		r.order_skirmish(not all_sk)
+	_order_ok()
+	message("Skirmishers out! Loose order: hard to hit, helpless against cavalry" if not all_sk else "Close ranks!")
+
+
+func _order_ok() -> void:
+	UiSound.play("order")   # krótkie potwierdzenie (wielokrotne wywołania w jednej chwili są tłumione)
+
+
+func _order_failed(text: String) -> void:
+	overlay.order_failed(text)
+
+
+func _order_mark(pos: Vector2, attack := false) -> void:
+	overlay.order_marker(pos, Color(1.0, 0.3, 0.2) if attack else owner_color(0).lightened(0.4), false)
 
 
 func toggle_pace() -> void:
@@ -2903,27 +3784,11 @@ func toggle_pace() -> void:
 			own.append(r)
 			all_slow = all_slow and r.slow_pace
 	if own.is_empty():
+		_order_failed("Select your regiments first")
 		return
 	for r in own:
 		r.order_pace(not all_slow)
 	message("Quick march" if all_slow else "Slow march: slower, steadier, the men recover as they go")
-
-
-func toggle_fire_at_will() -> void:
-	## T: zaznaczona piechota przełącza tryb walki: Auto → Fire at will (tylko ogień) → Melee only (tylko bagnety).
-	var inf: Array[Regiment] = []
-	var cur := 0
-	for r in selected:
-		if r.team == 0 and r.kind == "inf":
-			inf.append(r)
-			cur = maxi(cur, r.fire_mode)
-	if inf.is_empty():
-		return
-	var next := (cur + 1) % 3
-	for r in inf:
-		r.order_fire_mode(next)
-	message(["Auto: fire first, charge on the second attack order", "Fire at will: shoot only, never charge",
-		"Melee only: hold fire, attack order charges with the bayonet"][next])
 
 
 func cycle_ammo() -> void:
@@ -2933,6 +3798,7 @@ func cycle_ammo() -> void:
 		if r.team == 0 and r.kind == "art":
 			art.append(r)
 	if art.is_empty():
+		_order_failed("Ammunition: select a battery first")
 		return
 	var next := (art[0].ammo + 1) % Regiment.AMMO_NAMES.size()
 	for r in art:
@@ -2950,8 +3816,12 @@ func toggle_wedge() -> void:
 		if r.team == 0 and r.kind == "cav":
 			cav.append(r)
 			all_w = all_w and r.wedge
+	if cav.is_empty():
+		_order_failed("Wedge: select cavalry first")
+		return
 	for r in cav:
 		r.order_wedge(not all_w)
+	_order_ok()
 
 
 func _ai_squares() -> void:
@@ -2961,18 +3831,29 @@ func _ai_squares() -> void:
 			continue
 		var cav_d := INF
 		var inf_d := INF
+		var cav_charging := false
 		for e in regiments:
 			if e.team == r.team or e.dead or e.state == Regiment.State.ROUTING:
 				continue
 			var d := e.center.distance_to(r.center)
 			if e.kind == "cav":
 				cav_d = minf(cav_d, d)
+				if e.state == Regiment.State.CHARGING and e.attack_target == r:
+					cav_charging = true
 			elif e.kind == "inf":
 				inf_d = minf(inf_d, d)
-		if not r.square and cav_d < 380.0 and inf_d > 260.0:
+		var blocked := sim_time < float(r.get_meta("sq_block", -1.0))
+		if not r.square and not r.has_meta("no_square") and inf_d > 260.0 \
+				and (cav_charging and cav_d < 450.0 or not blocked and cav_d < 380.0):
 			r.order_square(true)
+			r.set_meta("sq_t", sim_time)
 		elif r.square and (cav_d > 650.0 or inf_d < 180.0):
 			r.order_square(false)
+		elif r.square and not cav_charging and sim_time - float(r.get_meta("sq_t", sim_time)) > 20.0 \
+				and sim_time - r.last_casualty_time < 5.0:
+			# jazda tylko stoi i straszy, a do czworoboku bije artyleria/piechota: lepiej rozwinąć szyk
+			r.order_square(false)
+			r.set_meta("sq_block", sim_time + 12.0)
 
 
 func _army_id_for(n: int) -> int:
@@ -3037,6 +3918,7 @@ func _cleanup_armies() -> void:
 	for id in armies.keys():
 		if not alive.has(id):
 			armies.erase(id)
+			army_colors.erase(id)
 
 
 func can_recruit(s: Settlement, key: String) -> bool:
@@ -3161,16 +4043,17 @@ func _run_ai() -> void:
 		_ai_recruit()
 	var claimed := PackedVector2Array()
 	var settle_claims := {}
+	var focus := {}   # ilu naszych już bierze dany pułk na cel (koncentracja ognia)
+	_ai_assign_reserves(ais)
 	for r in ais:
 		if r.square or r.state == Regiment.State.ROUTING or r.state == Regiment.State.MELEE or r.state == Regiment.State.CHARGING:
 			continue
-		var tgt: Regiment = null
-		var bd := INF
-		for p in players:
-			var d := r.center.distance_to(p.center) + (400.0 if p.state == Regiment.State.ROUTING else 0.0)
-			if d < bd:
-				bd = d
-				tgt = p
+		var tgt := _ai_pick_target(r, players, focus)
+		var bd := INF if tgt == null else r.center.distance_to(tgt.center)
+		if tgt != null:
+			focus[tgt] = int(focus.get(tgt, 0)) + 1
+		if _ai_reserve(r, tgt, ais):
+			continue
 		var engage := 1300.0 if r.kind != "art" else 1500.0
 		if tgt != null and bd < engage:
 			# Nie wchodzić pojedynczo: gdy lokalnie jesteśmy wyraźnie słabsi, a walka jeszcze się nie zaczęła,
@@ -3211,6 +4094,81 @@ func _run_ai() -> void:
 			_ai_tactical(r, tgt, claimed)
 
 
+func _ai_pick_target(r: Regiment, players: Array[Regiment], focus: Dictionary) -> Regiment:
+	## Wybór celu dla pułku AI: odległość skorygowana o okazje (flanka, cel związany walką, bateria, słabe morale)
+	## i o zagrożenia (czworobok dla jazdy, świeża piechota frontem dla jazdy).
+	var best: Regiment = null
+	var bs := INF
+	for p in players:
+		if p.dead:
+			continue
+		var d := r.center.distance_to(p.center)
+		var sc := d
+		if p.state == Regiment.State.ROUTING:
+			sc += 400.0 if r.kind != "cav" else (-100.0 if d < 700.0 else 300.0)
+		if p.state == Regiment.State.MELEE:
+			sc -= 200.0   # związany walką: łatwo wejść mu w bok
+		if p.hit_dir_mult(r.center) > 1.2:
+			sc -= 250.0   # stoimy mu na flance albo na tyłach
+		if p.morale < 40.0:
+			sc -= 150.0
+		if p.kind == "art":
+			sc -= 350.0 if r.kind == "cav" else (100.0 if d < 800.0 else 0.0)
+		if r.kind == "cav":
+			if p.square:
+				sc += 700.0 if p.square_ready() > 0.6 else -150.0
+			elif p.kind == "inf" and p.morale > 55.0 and p.hit_dir_mult(r.center) < 1.2 and p.state != Regiment.State.MOVING:
+				sc += 250.0   # stojąca, pewna siebie linia frontem - nie dla jazdy
+		elif p.square:
+			sc -= 120.0   # czworobok to wymarzony cel dla muszkietów i dział
+		sc -= 60.0 * mini(int(focus.get(p, 0)), 3)   # koncentracja: dobijamy tego, w kogo już biją inni
+		if sc < bs:
+			bs = sc
+			best = p
+	return best
+
+
+func _ai_assign_reserves(ais: Array[Regiment]) -> void:
+	## Raz na bitwę: co piąty pułk piechoty AI (przy co najmniej 5) zostaje w odwodzie za linią.
+	if _ai_reserves_done:
+		return
+	var inf: Array[Regiment] = []
+	for r in ais:
+		if r.kind == "inf":
+			inf.append(r)
+	if inf.size() < 5:
+		return
+	_ai_reserves_done = true
+	for k in range(4, inf.size(), 5):
+		inf[k].set_meta("reserve", true)
+
+
+func _ai_reserve(r: Regiment, tgt: Regiment, ais: Array[Regiment]) -> bool:
+	## Odwód stoi ~350 j. za środkiem własnej linii i wchodzi do walki, gdy linia pęka, wróg podchodzi
+	## albo bitwa trwa już długo. Zwraca true, gdy pułk dostał rozkaz odwodu (reszta AI go pomija).
+	if not r.has_meta("reserve") or tgt == null:
+		return false
+	var release := sim_time > 240.0 or r.center.distance_to(tgt.center) < r.fire_range * 1.2
+	var front := Vector2.ZERO
+	var nf := 0
+	for f in ais:
+		if f == r or f.dead or f.kind == "art" or f.has_meta("reserve"):
+			continue
+		if f.state == Regiment.State.ROUTING and f.center.distance_to(r.center) < 1000.0:
+			release = true
+		front += f.center
+		nf += 1
+	if release or nf == 0:
+		r.remove_meta("reserve")
+		return false
+	front /= nf
+	var dir := (tgt.center - front).normalized()
+	var dest := front - dir * 350.0
+	if r.center.distance_to(dest) > 120.0 and (r.state != Regiment.State.MOVING or r.final_target().distance_to(dest) > 150.0):
+		r.order_move(dest, dir.angle())
+	return true
+
+
 func _men_near(p: Vector2, team: int, radius: float) -> int:
 	var n := 0
 	for r in regiments:
@@ -3246,28 +4204,60 @@ func _ai_tactical(r: Regiment, tgt: Regiment, claimed: PackedVector2Array) -> vo
 	var dist := r.center.distance_to(tgt.center)
 	var my_n := r.alive_count()
 	var their_n := tgt.alive_count()
+	if r.kind != "art" and r.morale < 30.0 and dist < 450.0 and tgt.state != Regiment.State.ROUTING:
+		# pułk na skraju załamania wycofuje się, żeby ochłonąć poza zasięgiem, zanim pęknie
+		var back := (r.center - tgt.center).normalized()
+		var dest_b := r.center + back * 420.0
+		if r.state != Regiment.State.MOVING or r.final_target().distance_to(dest_b) > 200.0:
+			r.order_move(dest_b, (tgt.center - dest_b).angle())
+		return
 	if r.kind == "cav":
-		# Kawaleria: szarżuje na artylerię, uciekających, związanych walką lub słabych; inaczej czeka z boku.
-		var juicy := tgt.kind == "art" or tgt.state == Regiment.State.ROUTING or tgt.state == Regiment.State.MELEE or tgt.morale < 45.0
+		# Kawaleria: szarżuje na artylerię, uciekających, związanych walką, słabych albo z flanki; inaczej
+		# zachodzi cel z boku (po tej stronie, po której już jest) i czeka na okazję.
+		var flank := tgt.hit_dir_mult(r.center) > 1.2
+		var solid_sq := tgt.square and tgt.square_ready() > 0.6 and tgt.morale > 30.0
+		var juicy := not solid_sq and (tgt.kind == "art" or tgt.state == Regiment.State.ROUTING \
+			or tgt.state == Regiment.State.MELEE or tgt.morale < 45.0 or flank)
 		# szarżuje na nas jazda: kontrszarża zamiast uciekania (inaczej pościg w kółko)
 		var charged := tgt.state == Regiment.State.CHARGING and tgt.attack_target == r and dist < 500.0
-		if charged or juicy and dist < 900.0 and r.morale > 50.0 and r.stamina > 40.0:
-			r.order_attack(tgt)
+		if charged or juicy and dist < 900.0 and r.morale > 50.0 and r.stamina > 40.0 and not r.is_blown():
+			r.order_attack(tgt, Regiment.ATTACK_CHARGE)
 			return
-		if dist < 300.0 or dist > 650.0:
-			var dir := (tgt.center - r.center).normalized()
-			var dest := tgt.center - dir * 450.0 + dir.orthogonal() * 250.0
-			# nowy rozkaz tylko, gdy cel wyraźnie się przesunął - inaczej jazda co chwilę przestawiałaby szyk
-			if r.state != Regiment.State.MOVING or r.final_target().distance_to(dest) > 180.0:
-				r.order_move(dest, dir.angle())
+		var tf := tgt.forward()
+		var side := signf(tf.orthogonal().dot(r.center - tgt.center))
+		if side == 0.0:
+			side = 1.0 if r.net_id % 2 == 0 else -1.0
+		var dest := tgt.center - tf * 120.0 + tf.orthogonal() * side * (tgt.formation_width() * 0.5 + 260.0)
+		if r.is_blown():
+			dest = tgt.center - (tgt.center - r.center).normalized() * 700.0   # konie odpoczywają z dala
+		# nowy rozkaz tylko, gdy cel wyraźnie się przesunął - inaczej jazda co chwilę przestawiałaby szyk
+		if r.center.distance_to(dest) > 120.0 and (r.state != Regiment.State.MOVING or r.final_target().distance_to(dest) > 180.0):
+			r.order_move(dest, (tgt.center - dest).angle())
+		return
+	if r.kind == "inf" and r.ammo_frac() < 0.1:
+		# puste ładownice: bagnet z bliska albo odejść po amunicję
+		if dist < 260.0 and r.morale > 50.0:
+			r.order_attack(tgt, Regiment.ATTACK_CHARGE)
+		else:
+			var back := (r.center - tgt.center).normalized()
+			var dest_a := tgt.center + back * 700.0
+			if r.state != Regiment.State.MOVING or r.final_target().distance_to(dest_a) > 200.0:
+				r.order_move(dest_a, (tgt.center - dest_a).angle())
+		return
+	if r.kind == "inf" and tgt.kind == "art" and dist < 460.0 and r.morale > 50.0 and r.stamina > 30.0 \
+			and tgt.state != Regiment.State.ROUTING:
+		# na baterię nie podchodzi się na zasięg kartaczy, żeby postać i postrzelać - tylko biegiem na bagnety
+		r.order_attack(tgt, Regiment.ATTACK_CHARGE)
 		return
 	var should_charge := r.kind == "inf" and tgt.state != Regiment.State.ROUTING and dist < 230.0 and r.morale > 55.0 and r.stamina > 35.0 and (tgt.morale < 40.0 or my_n > their_n * 1.5)
 	if should_charge:
-		r.order_attack(tgt)
+		r.order_attack(tgt, Regiment.ATTACK_CHARGE)
 		return
 	if dist > r.fire_range * 0.9:
 		var dir := (tgt.center - r.center).normalized()
 		var dest := tgt.center - dir * r.fire_range * 0.75
+		if r.kind == "art":
+			dest = _ai_gun_spot(r, tgt, dest)
 		var perp := dir.orthogonal()
 		for _iter in 4:
 			for c in claimed:
@@ -3283,6 +4273,25 @@ func _ai_tactical(r: Regiment, tgt: Regiment, claimed: PackedVector2Array) -> vo
 		claimed.append(r.center)
 		if r.state == Regiment.State.MOVING:
 			r.order_halt()
+
+
+func _ai_gun_spot(r: Regiment, tgt: Regiment, dest: Vector2) -> Vector2:
+	## Bateria AI szuka w okolicy punktu docelowego wyższego miejsca (dalszy ostrzał, kule lecą nad swoimi),
+	## nie bliżej wroga niż zasięg kartaczy, i najlepiej za własną piechotą.
+	var best := dest
+	var bh := terrain.height_at(dest)
+	var dir := (tgt.center - dest).normalized()
+	for k in 8:
+		var c := dest + Vector2.from_angle(TAU * k / 8.0) * 160.0
+		if c.distance_to(tgt.center) < Regiment.CANISTER_RANGE + 80.0 or c.distance_to(tgt.center) > r.fire_range * 0.95:
+			continue
+		if terrain.is_water(c) or terrain.is_forest(c):
+			continue
+		var h := terrain.height_at(c) - 0.002 * absf(dir.orthogonal().dot(c - dest))
+		if h > bh:
+			bh = h
+			best = c
+	return best
 
 
 func _ai_recruit() -> void:
@@ -3339,59 +4348,124 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 		if menu_open:
 			return
+		if group_drag and mb.button_index == MOUSE_BUTTON_LEFT:
+			# trzymając PPM (Alt-przesuwanie szyku): LPM obraca całe ustawienie wokół jego środka
+			var w := screen_to_world(mb.position)
+			if mb.pressed:
+				group_rotating = true
+				_group_rot_ref = (w - group_pivot_now()).angle()
+				_group_rot_base = _group_rot
+			else:
+				group_rotating = false
+				_group_grab = w - _group_off   # dalsze przesuwanie bez skoku
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
+				# LPM na wrogi pułk: klik = ognia (podejść na zasięg i strzelać), dwuklik = atak wręcz.
+				if mb.double_click and not _fire_click.is_empty() and Time.get_ticks_msec() - int(_fire_click[2]) < 600:
+					var foe2 := pick_regiment(mb.position, 1)
+					if foe2 != null:
+						for r in _fire_click[0]:
+							if is_instance_valid(r) and not (r as Regiment).dead:
+								(r as Regiment).order_attack(foe2, Regiment.ATTACK_CHARGE)
+						_fire_click = []
+						message("Charge!")
+						_order_mark(foe2.center, true)
+						_order_ok()
+						return
+				if not selected.is_empty() and not mb.shift_pressed:
+					var foe := pick_regiment(mb.position, 1)
+					if foe != null:
+						var units: Array = []
+						for r in selected:
+							r.order_attack(foe, Regiment.ATTACK_FIRE)
+							units.append(r)
+						_fire_click = [units, foe, Time.get_ticks_msec()]
+						_order_mark(foe.center, true)
+						_order_ok()
+						_deselect_after_order()
+						return
+				if selected.is_empty() and not mb.shift_pressed:
+					# klik na wroga bez zaznaczenia: podgląd (tylko do odczytu, liczby przybliżone)
+					var seen := pick_regiment(mb.position, 1)
+					if seen != null:
+						overlay.show_enemy_info(seen)
+						return
+				overlay.clear_enemy_info()
 				lmb_down = true
 				box_active = false
-				form_active = false
 				box_start = mb.position
-				# Przeciągnięcie LPM z zaznaczonym oddziałem (nie zaczęte na własnym pułku) = ustawianie szyku.
-				_lmb_can_form = not selected.is_empty() and not mb.shift_pressed and pick_regiment(mb.position, 0) == null
+				path_pts = PackedVector2Array()
+				# z zaznaczonym oddziałem przeciągnięcie LPM po ziemi rysuje trasę (łuki, dowolne krzywe)
+				_lmb_can_path = not selected.is_empty() and not mb.shift_pressed and pick_regiment(mb.position, 0) == null
 			elif lmb_down:
-				if form_active:
-					order_drag_now = screen_to_world(mb.position)
-					for plan in plan_move(order_start, order_drag_now, true):
-						(plan[0] as Regiment).order_move(plan[1], plan[2], plan[3], plan[4])
-					_deselect_after_order()
+				if path_pts.size() >= 2:
+					_order_path(path_pts)
+					path_pts = PackedVector2Array()
 				elif box_active:
 					_box_select(Rect2(box_start, mb.position - box_start).abs(), mb.shift_pressed)
 				else:
 					_click_select(mb.position, mb.shift_pressed)
 				lmb_down = false
 				box_active = false
-				form_active = false
 		elif mb.button_index == MOUSE_BUTTON_RIGHT:
 			if mb.pressed:
 				if selected.is_empty():
 					return
+				if mb.alt_pressed and _group_begin(mb.position):
+					return   # Alt + PPM: chwycenie całego ustawienia
 				var enemy := pick_regiment(mb.position, 1)
 				if enemy != null:
 					for r in selected:
-						r.order_attack(enemy)
+						r.order_attack(enemy, Regiment.ATTACK_FIRE)
+					_order_mark(enemy.center, true)
+					_order_ok()
 					_deselect_after_order()
 					return
 				rmb_down = true
+				form_active = false
 				rmb_start_screen = mb.position
 				order_start = screen_to_world(mb.position)
 				order_drag_now = order_start
+			elif group_drag:
+				_group_motion(mb.position)
+				_group_commit()
 			elif rmb_down:
 				rmb_down = false
 				order_drag_now = screen_to_world(mb.position)
-				for plan in plan_move(order_start, order_drag_now, false):
-					(plan[0] as Regiment).order_move(plan[1], plan[2], -1, plan[4])
+				var queue := mb.shift_pressed
+				if form_active:
+					# przeciągnięcie PPM = ustawienie i rozciągnięcie szyku wzdłuż przeciągniętej linii
+					for plan in plan_move(order_start, order_drag_now, true):
+						_issue_move(plan[0], plan[1], plan[2], plan[3], plan[4], queue)
+				else:
+					for plan in plan_move(order_start, order_drag_now, false):
+						_issue_move(plan[0], plan[1], plan[2], -1, plan[4], queue)
+				_order_mark(order_drag_now if form_active else order_start)
+				_order_ok()
+				form_active = false
 				_deselect_after_order()
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if lmb_down and not box_active and not form_active and mm.position.distance_to(box_start) > 8.0:
-			if _lmb_can_form:
-				form_active = true
-				order_start = screen_to_world(box_start)
+		if group_drag:
+			_group_motion(mm.position)
+			return
+		if lmb_down and not box_active and path_pts.is_empty() and mm.position.distance_to(box_start) > 8.0:
+			if _lmb_can_path:
+				path_pts.append(screen_to_world(box_start))
+				path_pts.append(screen_to_world(mm.position))
 			else:
 				box_active = true
-		if form_active:
-			order_drag_now = screen_to_world(mm.position)
+		elif lmb_down and path_pts.size() >= 2:
+			var wp := screen_to_world(mm.position)
+			if world_to_screen(path_pts[path_pts.size() - 1]).distance_to(mm.position) >= 10.0:
+				path_pts.append(wp)
+			else:
+				path_pts[path_pts.size() - 1] = wp if path_pts.size() == 2 else path_pts[path_pts.size() - 1]
 		if rmb_down:
 			order_drag_now = screen_to_world(mm.position)
+			if not form_active and mm.position.distance_to(rmb_start_screen) > 8.0:
+				form_active = true
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var k := event as InputEventKey
 		if menu_open and k.keycode != KEY_ESCAPE and k.keycode != KEY_F1:
@@ -3415,14 +4489,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_MINUS, KEY_KP_SUBTRACT when not Net.active():
 				time_scale = maxf(time_scale * 0.5, 1.0)
 			KEY_H:
+				if selected.is_empty():
+					_order_failed("Halt: select your regiments first")
 				for r in selected:
 					r.order_halt()
 			KEY_Q:
 				toggle_square()
+			KEY_K:
+				toggle_skirmish()
 			KEY_V:
 				toggle_wedge()
-			KEY_T:
-				toggle_fire_at_will()
 			KEY_X:
 				toggle_pace()
 			KEY_B:
@@ -3452,8 +4528,16 @@ func _unhandled_input(event: InputEvent) -> void:
 						cam.position = s.position
 						break
 			KEY_R:
-				if k.ctrl_pressed or result_text != "":
+				if result_text != "":
 					restart_game()
+				elif k.ctrl_pressed:
+					# restart kasuje całą bitwę - drugie Ctrl+R w ciągu 3 s potwierdza
+					var now_ms := Time.get_ticks_msec()
+					if now_ms - _restart_ask_ms < 3000:
+						restart_game()
+					else:
+						_restart_ask_ms = now_ms
+						message("Press Ctrl+R again to restart the battle")
 			KEY_G:
 				form_army()
 			KEY_U:
@@ -3708,11 +4792,11 @@ func pick_regiment(screen_pos: Vector2, team: int) -> Regiment:
 	for r in regiments:
 		if team >= 0 and r.team != team:
 			continue
-		# karta z portretem jest klikalna przy każdym zoomie; z bliska można też kliknąć samych żołnierzy
+		if r.fog_a < 0.5:
+			continue   # wróg ukryty we mgle wojny
+		# ikona oddziału i sami żołnierze są klikalni przy każdym zoomie
 		var d := overlay.card_screen_pos(r).distance_to(screen_pos)
 		if d > 26.0:
-			if icon_alpha > 0.5:
-				continue
 			d = r.distance_to_soldiers(wp) * z
 			if d > 14.0:
 				continue
@@ -3730,6 +4814,117 @@ func pick_settlement(screen_pos: Vector2) -> Settlement:
 		if s.position.distance_to(wp) < r:
 			return s
 	return null
+
+
+func _issue_move(r: Regiment, pos: Vector2, f: float, files: int, cap: float, queue: bool) -> void:
+	## Shift + PPM: punkt dopisywany na koniec bieżącej trasy (kolejka rozkazów marszu) zamiast nowego rozkazu.
+	if queue and r.state == Regiment.State.MOVING and not r.waypoints.is_empty():
+		var path := PackedVector2Array()
+		path.append(r.center)
+		for w in r.waypoints:
+			path.append(w)
+		path.append(pos)
+		r.order_move(pos, f, files, cap, path)
+	else:
+		r.order_move(pos, f, files, cap)
+
+
+func _order_path(pts: PackedVector2Array) -> void:
+	## Trasa narysowana LPM: każdy zaznaczony pułk idzie po niej (grupa zachowuje wzajemne położenie),
+	## na końcu staje frontem w kierunku ostatniego odcinka trasy.
+	var units: Array[Regiment] = []
+	for r in selected:
+		if r.team == 0 and r.state != Regiment.State.ROUTING:
+			units.append(r)
+	if units.is_empty() or pts.size() < 2:
+		return
+	var end := pts[pts.size() - 1]
+	var k := pts.size() - 2
+	while k > 0 and pts[k].distance_to(end) < 40.0:
+		k -= 1
+	var f := (end - pts[k]).angle()
+	var c := Vector2.ZERO
+	for r in units:
+		c += r.center
+	c /= units.size()
+	var slowest := INF
+	for r in units:
+		slowest = minf(slowest, r.walk_speed)
+	for r in units:
+		var off := (r.center - c) if units.size() > 1 else Vector2.ZERO
+		var p2 := PackedVector2Array()
+		for q in pts:
+			p2.append(q + off)
+		r.order_move(end + off, f, -1, slowest if units.size() > 1 else -1.0, p2)
+	_order_mark(end)
+	_order_ok()
+	_deselect_after_order()
+
+
+func _group_begin(sp: Vector2) -> bool:
+	## Alt + PPM: chwyta zaplanowane ustawienie zaznaczonych pułków (cele marszu, a u stojących - obecne miejsca).
+	_group_base.clear()
+	var c := Vector2.ZERO
+	for r in selected:
+		if r.team != 0 or r.state == Regiment.State.ROUTING or r.dead:
+			continue
+		var pos := r.center
+		var f := r.facing
+		if r.state == Regiment.State.MOVING:
+			pos = r.final_target()
+			f = r._final_facing if r.waypoints.size() > 0 else r.move_facing
+		var files := r._pending_files if r._pending_files > 0 else r.base_files
+		_group_base.append([r, pos, f, files])
+		c += pos
+	if _group_base.is_empty():
+		return false
+	_group_pivot = c / _group_base.size()
+	_group_grab = screen_to_world(sp)
+	_group_off = Vector2.ZERO
+	_group_rot = 0.0
+	group_rotating = false
+	group_drag = true
+	return true
+
+
+func group_plan() -> Array:
+	## Ustawienie po przesunięciu i obrocie: [[pułk, pozycja, kierunek, szerokość], ...].
+	var out: Array = []
+	for b in _group_base:
+		var r: Regiment = b[0]
+		if not is_instance_valid(r) or r.dead:
+			continue
+		var p: Vector2 = _group_pivot + _group_off + ((b[1] as Vector2) - _group_pivot).rotated(_group_rot)
+		out.append([r, p, wrapf(float(b[2]) + _group_rot, -PI, PI), b[3]])
+	return out
+
+
+func group_pivot_now() -> Vector2:
+	return _group_pivot + _group_off
+
+
+func _group_motion(sp: Vector2) -> void:
+	var w := screen_to_world(sp)
+	if group_rotating:
+		var v := w - group_pivot_now()
+		if v.length() > 6.0:
+			_group_rot = _group_rot_base + angle_difference(_group_rot_ref, v.angle())
+	else:
+		_group_off = w - _group_grab
+
+
+func _group_commit() -> void:
+	group_drag = false
+	group_rotating = false
+	if _group_off.length() < 4.0 and absf(_group_rot) < 0.02:
+		return   # puszczone bez ruchu: nic nie zmieniamy
+	var plan := group_plan()
+	var slowest := INF
+	for p in plan:
+		slowest = minf(slowest, (p[0] as Regiment).walk_speed)
+	for p in plan:
+		(p[0] as Regiment).order_move(p[1], p[2], p[3], slowest if plan.size() > 1 else -1.0)
+	_deselect_after_order()
 
 
 func _click_select(sp: Vector2, additive: bool) -> void:
@@ -3766,7 +4961,17 @@ func _deselect_after_order() -> void:
 	_set_selection(none)
 
 
+func refresh_team_colors() -> void:
+	## Po zmianie opcji kolorów stron (swój/wróg, paleta dla daltonistów) przekolorowuje pułki na polu.
+	for r in regiments:
+		if r.team >= 0:
+			r.color = GameSettings.team_color(r.team, TEAM_COLORS[nation(r.team)])
+			r.queue_redraw()
+
+
 func _set_selection(sel: Array[Regiment]) -> void:
+	if not sel.is_empty() and overlay != null:
+		overlay.clear_enemy_info()
 	for r in selected:
 		r.selected = false
 	var mine: Array[Regiment] = []
@@ -3831,8 +5036,7 @@ func _tutorial_autoplay(dt: float) -> void:
 				tut.b_line.order_attack(tut.e_fire)
 		"modes":
 			if once:
-				_set_selection(both)
-				toggle_fire_at_will()
+				tut.a_line.order_attack(tut.e_fire, Regiment.ATTACK_CHARGE)
 		"flank":
 			if once:
 				tut.hussars.order_move(tut.markers[0][0], -PI * 0.5)

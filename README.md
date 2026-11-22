@@ -85,25 +85,29 @@ native\build.bat
 
 | Key / mouse | Action |
 | --- | --- |
-| LMB, drag | Select a regiment / box select |
-| RMB | Move order; on an enemy - fire or charge. Drag to set the facing and width of the formation |
+| LMB | Select a regiment; on an enemy - fire (cavalry charges) |
+| LMB double-click on an enemy | Charge / melee (artillery only fires) |
+| LMB drag | With regiments selected: draw a route; with nothing selected or with `Shift`: box select |
+| RMB | March to the point |
+| RMB drag | Draw the battle line: position, facing and width |
+| `Shift` + RMB | Queue the move after the current orders |
 | Mouse wheel | Zoom to cursor |
-| `W` `A` `S` `D`, arrows, middle button | Pan the camera |
+| `W` `A` `S` `D`, arrows, middle button, screen edge | Pan the camera |
 | `Space` (hold) | Show all units and orders |
 | `H` | Halt |
 | `Q` | Square (infantry) |
 | `V` | Wedge (cavalry) |
-| `T` | Fire at will / fire on orders only |
+| `K` | Skirmish order (infantry) |
 | `B` | Battery ammunition: auto, round shot, shell, canister |
 | `G` / `U` | Form an army from the selection / leave the army |
 | `1`–`9`, `Ctrl`+`1`–`9` | Select an army / assign to an army |
 | `Ctrl`+`A` | Select all your regiments |
 | `F` | Camera to selection |
 | `C` | Camera to your capital |
-| `P` | Pause (single player only) |
+| `P` | Pause (single player only) - orders can still be given while paused |
 | `+` / `-` | Faster / slower, up to ×8 (single player only) |
 | `Esc`, `F1` | Menu |
-| `Ctrl`+`R` | Restart the battle |
+| `Ctrl`+`R` | Restart the battle (asks for confirmation) |
 
 ## Project structure
 

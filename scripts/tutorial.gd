@@ -21,10 +21,10 @@ const STEPS := [
 		"A regiment goes where you point. Right-click the ground and the battalion marches there, keeping its ranks. Short moves are made in line; long marches they make in column, which is faster but helpless if caught.",
 		"Right-click the marked spot and wait for the battalion to arrive"],
 	["line", "The battle line",
-		"Where a line stands matters less than where it faces - muskets only fire forward. Hold the left mouse button on the ground and drag: you draw the battle line itself. Its position, its facing and its width are all yours.",
-		"Left-drag on the ground to turn the battalion to a new facing"],
+		"Where a line stands matters less than where it faces - muskets only fire forward. Hold the right mouse button on the ground and drag: you draw the battle line itself. Its position, its facing and its width are all yours.",
+		"Right-drag on the ground to turn the battalion to a new facing"],
 	["box", "Many at once",
-		"One battalion is a skirmish; two are the beginning of an army. Hold Shift and drag a box around several regiments to select them together. Ctrl+A takes the whole army, and G binds your selection into a named army you can recall with a number key.",
+		"One battalion is a skirmish; two are the beginning of an army. Hold Shift and drag a box around several regiments to select them together. Ctrl+A takes every regiment you have, and G binds your selection into a named army you can recall with a number key.",
 		"Hold Shift and drag a box around both infantry battalions"],
 	["arrows", "Reading the field",
 		"When orders fly, the field fills with arrows. A regiment's arrow shows where it is going; a red one shows whom it means to attack. Hold Space and every regiment shows its orders and its formation at once - yours and what you can see of the enemy.",
@@ -33,20 +33,20 @@ const STEPS := [
 		"Now we go to work. A musket is honest at a hundred paces and a liar at two hundred. Bring both battalions up to the marked line, facing the enemy, close enough for the volley to tell.",
 		"March both battalions to the marked line in front of the enemy"],
 	["fire", "Feu!",
-		"Right-click the enemy battalion. The first order means: fire on them! Only the front rank fires; when it has fired, the second rank steps through and gives its volley while the first reloads - and so they turn, rank after rank. One warning: a ball does not ask whose coat it meets. Never fire through your own men.",
-		"Select your infantry and right-click the enemy line until they have fired"],
-	["modes", "Fire, steel, or my judgement",
-		"Press T to change how the battalion fights. Auto: it fires first and charges on your second order. Fire at will: it shoots and never charges. Melee only: it holds its fire and goes in with the bayonet at once. Choose before the enemy chooses for you.",
-		"With infantry selected, press T to change the fire mode"],
+		"Left-click the enemy battalion: fire on them! Only the front rank fires; when it has fired, the second rank steps through and gives its volley while the first reloads - and so they turn, rank after rank. One warning: a ball does not ask whose coat it meets. Never fire through your own men.",
+		"Select your infantry and left-click the enemy line until they have fired"],
+	["modes", "Cold steel",
+		"One click on the enemy and your men shoot. Click twice, quickly, and they go in with the bayonet - no more volleys, only steel. A charge into a steady, unshaken line is costly; send it when the enemy wavers. Try it now - I will call them back before they reach the redcoats.",
+		"With infantry selected, double-click the enemy battalion to charge"],
 	["flank", "The flank",
 		"Écoutez bien - this is the whole art of war. A line struck in front fights back. Struck in the side it suffers half again as much, and from behind more than double. Surround a regiment on most sides and its courage runs out like water - it will throw down its arms. Take your hussars around the second enemy battalion and charge it from the side or the rear.",
-		"Select the hussars, ride to the marked flank, then right-click the enemy to charge - not from the front!"],
+		"Select the hussars, ride to the marked flank, then left-click the enemy to charge - not from the front!"],
 	["square", "The square",
 		"Cavalry! See them come for your 2nd Line. Horsemen ride down a line or a column, but they will not charge home on a hedge of bayonets. Select the threatened battalion and press Q: it forms square, facing every way at once. A square laughs at cavalry - and dies to cannon, so do not stay in it longer than you must.",
 		"Select the 2nd Line and press Q to form square before the cavalry arrives"],
 	["guns", "The guns",
-		"Now my favourite children. Select the battery and right-click a target. The crew lays the guns and fires - but a battery that has just unlimbered must load first, so do not expect thunder at once. Guns reach far beyond musket range and their shot bounds through rank after rank - and through friends who stand in the way.",
-		"Select the battery and right-click the distant enemy battalion; wait for two shots"],
+		"Now my favourite children. Select the battery and left-click a target. The crew lays the guns and fires - but a battery that has just unlimbered must load first, so do not expect thunder at once. Guns reach far beyond musket range and their shot bounds through rank after rank - and through friends who stand in the way.",
+		"Select the battery and left-click the distant enemy battalion; wait for two shots"],
 	["ammo", "Shot, shell, canister",
 		"Press B to choose the ammunition. Round shot for distance and deep formations. Shell bursts over the target. Canister turns the gun into a giant fowling-piece - murderous up close, useless far away. On Auto the gunners choose by the range.",
 		"With the battery selected, press B to change the ammunition"],
@@ -213,7 +213,7 @@ func _go(i: int) -> void:
 			_losses0 = e_fire.alive_count()
 		"modes":
 			unit_marks = [a_line, b_line]
-			_mode0 = a_line.fire_mode * 10 + b_line.fire_mode
+			pass
 		"flank":
 			unit_marks = [hussars]
 			markers = [[e_flank.center + Vector2(60, 300), "Flank position"], [e_flank.center, "Charge from the side"]]
@@ -305,7 +305,13 @@ func _check(delta: float) -> bool:
 					fired = true
 			return fired and e_fire.alive_count() <= _losses0 - 3
 		"modes":
-			return a_line.fire_mode * 10 + b_line.fire_mode != _mode0
+			for r in [a_line, b_line]:
+				if not _dead(r) and (r.state == 2 or r.state == 3):   # szarża (lub już wręcz): lekcja zaliczona
+					for q in [a_line, b_line]:
+						if not _dead(q) and q.state == 2:
+							q.order_halt()   # generał odwołuje szarżę, zanim dojdzie do kukieł
+					return true
+			return _gone(e_fire)
 		"flank":
 			if _dead(e_flank) or _dead(hussars) or e_flank.state == 4:
 				return true

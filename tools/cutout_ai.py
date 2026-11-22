@@ -22,9 +22,14 @@ def process(path):
     a = np.asarray(cut).astype(np.float32)
     rgb, al = a[..., :3], a[..., 3] / 255.0
     # białe tło wmieszane w półprzezroczyste krawędzie -> usuń (brak jasnej obwódki)
-    bg = np.median(np.concatenate([np.asarray(src)[0], np.asarray(src)[-1]]).astype(np.float32), axis=0)
+    s = np.asarray(src).astype(np.float32)   # tło z górnego wiersza i boków (dół zwykle zasłania postać)
+    bg = np.median(np.concatenate([s[0], s[: s.shape[0] // 3, 0], s[: s.shape[0] // 3, -1]]), axis=0)
     aa = np.maximum(al, 1e-3)[..., None]
     rgb = np.where(al[..., None] < 0.98, np.clip((rgb - bg * (1 - aa)) / aa, 0, 255), rgb)
+    if bg[1] > bg[0] + 40 and bg[1] > bg[2] + 40:   # zielone tło -> zdejmij zielony poblask z obrzeża postaci
+        edge = np.asarray(Image.fromarray((al < 0.98).astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(9))) > 0
+        g_lim = np.maximum(rgb[..., 0], rgb[..., 2])
+        rgb[..., 1] = np.where(edge, np.minimum(rgb[..., 1], g_lim), rgb[..., 1])
     # wyblakły, prawie biały dół malunku -> zanika w przezroczystość
     ys, xs = np.nonzero(al > 0.1)
     y0, y1 = ys.min(), ys.max()

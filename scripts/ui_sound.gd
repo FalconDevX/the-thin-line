@@ -12,6 +12,7 @@ var _streams := {}
 var _pool: Array[AudioStreamPlayer] = []
 var _pi := 0
 var _last_hover := -1.0
+var _last_order := -1.0
 
 
 func _ready() -> void:
@@ -21,6 +22,7 @@ func _ready() -> void:
 	_streams["click"] = _load_or("click", _make_click())
 	_streams["start"] = _load_or("start", _make_start())
 	_streams["back"] = _load_or("back", _make_back())
+	_streams["order"] = _load_or("order", _make_order())
 	for i in 6:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -45,11 +47,15 @@ func _play(kind: String) -> void:
 		if now - _last_hover < 0.045:
 			return   # szybkie przejechanie po liście: bez terkotu
 		_last_hover = now
+	elif kind == "order":
+		if now - _last_order < 0.09:
+			return   # rozkaz dla kilku pułków naraz: jedno potwierdzenie
+		_last_order = now
 	var p := _pool[_pi]
 	_pi = (_pi + 1) % _pool.size()
 	p.stream = _streams[kind]
 	p.pitch_scale = randf_range(0.94, 1.07) if kind == "hover" else randf_range(0.97, 1.03)
-	var base := {"hover": -10.0, "click": -4.5, "start": -4.0, "back": -6.0}
+	var base := {"hover": -10.0, "click": -4.5, "start": -4.0, "back": -6.0, "order": -8.0}
 	p.volume_db = float(base[kind]) + linear_to_db(maxf(GameSettings.ui, 0.0001))
 	p.play()
 
@@ -194,3 +200,17 @@ func _make_start() -> AudioStreamWAV:
 			var tom := sin(ph) * exp(-t * 7.0) * 0.9
 			out[i] += (snare + head + tom) * amp * minf(1.0, t / 0.0015)
 	return _to_wav(out)
+
+
+func _make_order() -> AudioStreamWAV:
+	## Potwierdzenie rozkazu na polu: dwa szybkie, ciche uderzenia pałeczką w werbel ("ta-tam").
+	var a := _drum(0.16, 120.0, 0.5, 26.0, 0.45, 0.5, 31)
+	var b := _drum(0.24, 104.0, 0.5, 22.0, 0.5, 0.4, 37)
+	var gap := int(RATE * 0.075)
+	var out := PackedFloat32Array()
+	out.resize(gap + b.size())
+	for i in a.size():
+		out[i] += a[i] * 0.7
+	for i in b.size():
+		out[gap + i] += b[i]
+	return _to_wav(_room(out, 0.6), 0.8)

@@ -12,7 +12,7 @@ const RAVINE := 5     # wąwóz: wolno
 const SWAMP := 6      # bagno: wolno
 const FORD := 7       # bród: płycizna rzeki przy moście - da się przejść (wolno, bez topienia)
 
-const FORD_R := 260.0    # promień płycizny wokół mostu; dalej rzeka jest głęboka i nie do przejścia
+const FORD_R := 170.0    # promień płycizny wokół mostu; dalej rzeka jest głęboka i nie do przejścia
 
 const CELL := 16.0       # rozdzielczość map szumu (las, jeziora, góry, bagna)
 const FEAT := 8.0        # rozdzielczość map rzek/dróg/wąwozów
@@ -581,6 +581,13 @@ func generate(size: Vector2) -> void:
 	mat.set_shader_parameter("water_dull", tf("water_dull", 0.0))
 	_apply_palette(mat)
 	_mat = mat
+	var ua := OS.get_cmdline_user_args()
+	if ua.has("--freezetime"):
+		mat.set_shader_parameter("time_freeze", 10.0)   # testy porównawcze: animacje terenu stoją w miejscu
+	var tod_i := ua.find("--tod")
+	if tod_i >= 0 and tod_i + 1 < ua.size():
+		var tv_s: String = ua[tod_i + 1]
+		set_time_of_day(float(tv_s) if tv_s.is_valid_float() else tv_s, ua.has("--todworld"))
 	var ground := ColorRect.new()
 	ground.size = size
 	ground.material = mat
@@ -644,6 +651,53 @@ func _process(_dt: float) -> void:
 	if p != _pix:
 		_pix = p
 		_mat.set_shader_parameter("pix", p)
+
+
+# ------------------------------------------------------------------ pora dnia
+
+# godzina, barwa światła, kierunek słońca (wagi spadku x/y w cieniowaniu rzeźby), siła światłocienia
+const TIME_OF_DAY := {
+	"dawn": [6.0, Color(0.96, 0.91, 0.93), Vector2(0.47, 1.33), 1.3],
+	"noon": [12.0, Color(1.0, 1.0, 1.0), Vector2(1.0, 1.0), 1.0],
+	"dusk": [19.0, Color(1.08, 0.88, 0.70), Vector2(1.36, 0.47), 1.45],
+}
+var _tod_mod: CanvasModulate
+
+
+func set_time_of_day(t: Variant, world := false) -> void:
+	## Pora dnia: "dawn" / "noon" / "dusk" albo godzina (6..19, pośrednie płynnie). Południe = dawny wygląd.
+	## world = true: barwę światła dostaje cały świat (CanvasModulate - także żołnierze i drzewa), nie tylko teren.
+	if _mat == null:
+		return
+	var tint := Color(1, 1, 1)
+	var sun := Vector2.ONE
+	var lk := 1.0
+	if t is String:
+		var p: Array = TIME_OF_DAY.get(String(t).to_lower(), TIME_OF_DAY["noon"])
+		tint = p[1]
+		sun = p[2]
+		lk = p[3]
+	else:
+		var hr := clampf(float(t), 6.0, 19.0)
+		var a: Array = TIME_OF_DAY["dawn"] if hr < 12.0 else TIME_OF_DAY["noon"]
+		var b: Array = TIME_OF_DAY["noon"] if hr < 12.0 else TIME_OF_DAY["dusk"]
+		var k := (hr - float(a[0])) / (float(b[0]) - float(a[0]))
+		tint = (a[1] as Color).lerp(b[1], k)
+		sun = (a[2] as Vector2).lerp(b[2], k)
+		lk = lerpf(a[3], b[3], k)
+	_mat.set_shader_parameter("sun_dir", sun)
+	_mat.set_shader_parameter("light_k", lk)
+	if world:
+		_mat.set_shader_parameter("tint", Vector3.ONE)
+		if _tod_mod == null:
+			_tod_mod = CanvasModulate.new()
+			add_child(_tod_mod)
+		_tod_mod.color = tint
+	else:
+		_mat.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
+		if _tod_mod != null:
+			_tod_mod.queue_free()
+			_tod_mod = null
 
 
 func _soften(img: Image) -> Image:
@@ -1000,6 +1054,29 @@ func _apply_palette(mat: ShaderMaterial) -> void:
 	_sp(mat, "mud", tv("mud"))
 	_sp(mat, "grade", tv("grade"))
 	_sp(mat, "sat", tv("sat"))
+	_sp(mat, "grass_style", int(tf("grass_style", 0.0)))
+	var gv := OS.get_cmdline_user_args().find("--grassvar")   # narzędzie testowe: warianty trawy do porównania
+	if gv >= 0 and gv + 1 < OS.get_cmdline_user_args().size():
+		var v := int(OS.get_cmdline_user_args()[gv + 1])
+		var GV := [   # [styl, ciemna, jasna, sucha, mokra] (null = paleta motywu)
+			[0, null, null, null, null],
+			[1, null, null, null, null],
+			[2, null, null, null, null],
+			[3, null, null, null, null],
+			[4, null, null, null, null],
+			[5, null, null, null, null],
+			[1, Color(0.24, 0.42, 0.14), Color(0.40, 0.56, 0.20), Color(0.52, 0.60, 0.27), Color(0.18, 0.40, 0.15)],   # soczysta zieleń
+			[2, Color(0.33, 0.38, 0.17), Color(0.47, 0.49, 0.24), Color(0.62, 0.57, 0.31), Color(0.26, 0.36, 0.16)],   # letnia, przypalona
+			[5, Color(0.20, 0.32, 0.17), Color(0.30, 0.42, 0.22), Color(0.44, 0.48, 0.28), Color(0.17, 0.31, 0.17)],   # chłodna, północna
+		]
+		var e: Array = GV[clampi(v, 0, GV.size() - 1)]
+		_sp(mat, "grass_style", int(e[0]))
+		var names := ["grass_dark", "grass_light", "grass_dry", "grass_wet"]
+		for k in 4:
+			if e[k + 1] != null:
+				_sp(mat, names[k], e[k + 1])
+		if e[0] == 5:
+			_sp(mat, "flowers", 1.6)
 
 
 func _sp(mat: ShaderMaterial, pname: String, v: Variant) -> void:
@@ -1377,15 +1454,6 @@ func _make_fords() -> void:
 func _build_ford_map() -> void:
 	ford_d = PackedByteArray()
 	ford_d.resize(fw * fh)
-	var rc := int(FORD_R / FEAT)
-	for f in fords:
-		var p: Vector2 = f[0]
-		var cx := int(p.x / FEAT)
-		var cy := int(p.y / FEAT)
-		for y in range(maxi(0, cy - rc), mini(fh, cy + rc + 1)):
-			for x in range(maxi(0, cx - rc), mini(fw, cx + rc + 1)):
-				if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rc * rc:
-					ford_d[y * fw + x] = 255
 	# strumienie są płytkie na całej długości
 	for st in streams:
 		var sp: PackedVector2Array = st[0]
@@ -1394,6 +1462,31 @@ func _build_ford_map() -> void:
 			var sy := int(q.y / FEAT)
 			for y in range(maxi(0, sy - 5), mini(fh, sy + 6)):
 				for x in range(maxi(0, sx - 5), mini(fw, sx + 6)):
+					ford_d[y * fw + x] = 255
+	# ...ale ujście strumienia nie robi brodu w rzece: koryto rzeki jest głębokie na całej długości
+	for rv in rivers:
+		var rp: PackedVector2Array = rv[0]
+		var rr := int((float(rv[1]) * 0.5 + 40.0) / FEAT) + 1
+		for m in rp.size() - 1:
+			var seg := rp[m + 1] - rp[m]
+			var n := maxi(1, int(seg.length() / (FEAT * 2.0)))
+			for k in n + 1:
+				var q2 := rp[m] + seg * (float(k) / n)
+				var qx := int(q2.x / FEAT)
+				var qy := int(q2.y / FEAT)
+				for y in range(maxi(0, qy - rr), mini(fh, qy + rr + 1)):
+					for x in range(maxi(0, qx - rr), mini(fw, qx + rr + 1)):
+						if (x - qx) * (x - qx) + (y - qy) * (y - qy) <= rr * rr:
+							ford_d[y * fw + x] = 0
+	# jedyne przejścia przez rzekę: płycizna wokół mostu albo naturalny bród
+	var rc := int(FORD_R / FEAT)
+	for f in fords:
+		var p: Vector2 = f[0]
+		var cx := int(p.x / FEAT)
+		var cy := int(p.y / FEAT)
+		for y in range(maxi(0, cy - rc), mini(fh, cy + rc + 1)):
+			for x in range(maxi(0, cx - rc), mini(fw, cx + rc + 1)):
+				if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rc * rc:
 					ford_d[y * fw + x] = 255
 
 
@@ -1418,75 +1511,106 @@ func _ford_dist(p: Vector2, ri: int) -> float:
 	return best
 
 
-func crossing_route(a: Vector2, b: Vector2, half_w := 40.0, depth := 0, wade := false) -> Dictionary:
-	## Trasa w liniach prostych. Rzekę wolno przejść tylko w brodzie przy moście: jeśli prosta linia
-	## przecina głęboki nurt, trasa skręca na najlepszą przeprawę tej rzeki (most albo bród) i dalej znów prosto.
-	## Zwraca {"points": [..., b], "bridge": bool} - bridge = idziemy wąsko przez most.
-	if depth > 6:
-		return {"points": [b], "bridge": false}
-	for h in _river_hits(a, b):
-		var ri: int = h[2]
-		var hp: Vector2 = h[1]
-		# szeroki szyk musi zmieścić się w płyciźnie - inaczej skrzydła wejdą w głęboki nurt
-		if _ford_dist(hp, ri) + half_w * 0.8 < FORD_R:
-			continue
-		var best: Array = []
+const NAV := 32.0           # oczko siatki tras omijających głęboką wodę
+var _nav: AStarGrid2D
+
+
+func _nav_grid() -> AStarGrid2D:
+	## Siatka przejść: głęboki nurt rzeki i góry są zamknięte, brody i mosty otwarte. Liczona raz na mapę.
+	if _nav != null:
+		return _nav
+	_nav = AStarGrid2D.new()
+	_nav.region = Rect2i(0, 0, int(ceilf(map_size.x / NAV)), int(ceilf(map_size.y / NAV)))
+	_nav.cell_size = Vector2(NAV, NAV)
+	_nav.offset = Vector2(NAV, NAV) * 0.5
+	_nav.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	_nav.update()
+	for y in _nav.region.size.y:
+		for x in _nav.region.size.x:
+			var q := Vector2(x + 0.5, y + 0.5) * NAV
+			var shut := is_deep_fast(q) or is_mountain_fast(q)
+			if not shut:
+				# pas przy samym brzegu też zamknięty: trasa trzyma się z dala od nurtu, żeby skrzydło szyku nie szło wodą
+				for o in [Vector2(44, 0), Vector2(-44, 0), Vector2(0, 44), Vector2(0, -44), Vector2(31, 31), Vector2(-31, 31), Vector2(31, -31), Vector2(-31, -31)]:
+					if is_deep_fast(q + o):
+						shut = true
+						break
+			if shut:
+				_nav.set_point_solid(Vector2i(x, y), true)
+	return _nav
+
+
+func _dry_line(a: Vector2, b: Vector2, side := 0.0) -> bool:
+	## Czy odcinek a→b (i dwie linie równoległe w odległości `side`) nie wchodzi w głęboki nurt.
+	var d := b - a
+	var n := maxi(1, int(d.length() / 12.0))
+	var off := d.normalized().orthogonal() * side
+	for k in n + 1:
+		var q := a + d * (float(k) / n)
+		if is_deep_fast(q) or (side > 0.0 and (is_deep_fast(q + off) or is_deep_fast(q - off))):
+			return false
+	return true
+
+
+func _nav_cell(p: Vector2) -> Vector2i:
+	## Najbliższe otwarte oczko siatki dla punktu (punkt w wodzie/górach → sąsiednie suche oczko).
+	var g := _nav_grid()
+	var c := Vector2i(clampi(int(p.x / NAV), 0, g.region.size.x - 1), clampi(int(p.y / NAV), 0, g.region.size.y - 1))
+	if not g.is_point_solid(c):
+		return c
+	for rad in range(1, 8):
+		var best := Vector2i(-1, -1)
 		var bd := INF
-		for f in fords:
-			if f[1] != ri:
-				continue
-			var fp: Vector2 = f[0]
-			var cost := a.distance_to(fp) + fp.distance_to(b)
-			if cost < bd:
-				bd = cost
-				best = f
-		# piechota i jazda idą tam, gdzie kazano - prosto, wpław przez rzekę (wolno). Kto chce mostem,
-		# ten sam wskazuje most. Tylko działa muszą jechać na przeprawę.
-		if wade:
-			continue
-		if best.is_empty():
-			return {"points": [b], "bridge": false}
-		var fp: Vector2 = best[0]
-		var entry := fp
-		var exit := fp
-		var narrow := false
-		if best[2]:
-			# most: wejście i zejście na osi mostu, po właściwej stronie
-			for br in bridges:
-				if (br[0] as Vector2).distance_to(fp) < 1.0:
-					var dir := Vector2.from_angle(br[1])
-					var half: float = float(br[2]) * 0.5 + 90.0
-					entry = fp - dir * half
-					exit = fp + dir * half
-					if (a - fp).dot(dir) > 0.0:
-						var tmp := entry
-						entry = exit
-						exit = tmp
-					break
-			narrow = half_w > 40.0
-		else:
-			# naturalny bród: przejście w poprzek nurtu przez jego środek
-			var pts: PackedVector2Array = rivers[ri][0]
-			var tan := Vector2.DOWN
-			for m in pts.size() - 1:
-				if pts[m].distance_to(fp) < 1.0:
-					tan = (pts[m + 1] - pts[m]).normalized()
-					break
-			var across := tan.orthogonal()
-			var half2: float = float(rivers[ri][1]) * 0.5 + 80.0
-			entry = fp - across * half2
-			exit = fp + across * half2
-			if (a - fp).dot(across) > 0.0:
-				var tmp2 := entry
-				entry = exit
-				exit = tmp2
-		var first := crossing_route(a, entry, half_w, depth + 1, wade)
-		var rest := crossing_route(exit, b, half_w, depth + 1, wade)
-		var points: Array = first["points"].duplicate()
-		points.append(exit)
-		points.append_array(rest["points"])
-		return {"points": points, "bridge": narrow or first["bridge"] or rest["bridge"]}
-	return {"points": [b], "bridge": false}
+		for y in range(c.y - rad, c.y + rad + 1):
+			for x in range(c.x - rad, c.x + rad + 1):
+				var q := Vector2i(x, y)
+				if g.is_in_boundsv(q) and not g.is_point_solid(q):
+					var d2 := (Vector2(x + 0.5, y + 0.5) * NAV).distance_squared_to(p)
+					if d2 < bd:
+						bd = d2
+						best = q
+		if best.x >= 0:
+			return best
+	return c
+
+
+func crossing_route(a: Vector2, b: Vector2, half_w := 40.0, _depth := 0, wade := false) -> Dictionary:
+	## Trasa pułku. Zwykle prosto do celu; gdy prosta linia wchodzi w głęboki nurt rzeki, trasa prowadzi dookoła
+	## przez najbliższy bród albo most (także wokół zakoli) - rzeki nie da się przejść nigdzie indziej.
+	## Zwraca {"points": [..., b], "bridge": bool} - bridge = przeprawa przy moście, szyk zwęża się w kolumnę.
+	if wade or _dry_line(a, b):
+		return {"points": [b], "bridge": false}
+	var g := _nav_grid()
+	var path := g.get_point_path(_nav_cell(a), _nav_cell(b))
+	if path.is_empty():
+		return {"points": [b], "bridge": false}   # brak przejścia (np. wyspa): jak dawniej, prosto
+	# skróty: z każdego punktu od razu do najdalszego widocznego po suchym (z zapasem na szerokość szyku)
+	var side := clampf(half_w * 0.5, 16.0, 60.0)
+	var points: Array = []
+	var cur := a
+	var i := 0
+	while i < path.size():
+		var far := i
+		var j := path.size() - 1
+		while j > i:
+			if _dry_line(cur, path[j], side):
+				far = j
+				break
+			j -= 1 if j - i < 12 else 3
+		cur = path[far]
+		points.append(cur)
+		i = far + 1
+	if points.is_empty() or (points[points.size() - 1] as Vector2).distance_to(b) > 4.0:
+		if not points.is_empty() and _dry_line(points[points.size() - 2] if points.size() > 1 else a, b, side):
+			points.remove_at(points.size() - 1)
+		points.append(b)
+	var narrow := false
+	if half_w > 40.0:
+		for q in points:
+			for f in fords:
+				if f[2] and (q as Vector2).distance_to(f[0]) < FORD_R:
+					narrow = true
+	return {"points": points, "bridge": narrow}
 
 
 func is_deep_fast(p: Vector2) -> bool:
@@ -2098,6 +2222,7 @@ func _build_trees() -> void:
 	trees.texture = tex
 	trees.material = _canopy_material(false)
 	trees.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	trees.z_index = 1   # korony NAD wojskiem (żołnierze idą pod drzewami); nad nimi korona robi się prawie przezroczysta
 	add_child(trees)
 	_fade_nodes.append(trees)
 
@@ -2434,8 +2559,8 @@ func _tree_multimesh(n: int) -> MultiMesh:
 	return mm
 
 
-const CANOPY_SIZE := 24      # korona w pikselach
-const CANOPY_CELL := 32      # komórka atlasu (z marginesem, żeby mipmapy nie mieszały wariantów)
+const CANOPY_SIZE := 40      # korona w pikselach (wariant E: drobne kępy, faktura liści, dither)
+const CANOPY_CELL := 52      # komórka atlasu (z marginesem, żeby mipmapy nie mieszały wariantów)
 const CANOPY_VARIANTS := 26  # 0-3 liściaste, 4-5 świerki, 6-7 palmy, 8-9 krzewy / oliwki, 10-11 dęby, 12-13 brzozy,
 # 14-15 topole, 16-17 sosny, 18 wierzba, 19 suche drzewo, 20 paproć, 21 kępa trawy, 22-24 kwiaty, 25 młody świerk
 const CANOPY_KINDS := ["broad", "broad", "broad", "broad", "conifer", "conifer", "palm", "palm", "bush", "bush",
@@ -2516,6 +2641,12 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 	var tone := PackedFloat32Array()
 	tone.resize(S * S)
 	var outline := true      # drobne rośliny (trawa, kwiaty, paprocie, suche gałęzie) bez ciemnego obrysu
+	var k24 := float(S) / 24.0   # kształty kęp i gałęzi są opisane w pikselach korony 24 px
+	var leaf := FastNoiseLite.new()   # faktura liści: drobne plamy światła i cienia w kępach
+	leaf.seed = seed_v
+	leaf.noise_type = FastNoiseLite.TYPE_VALUE_CUBIC
+	leaf.frequency = 0.32
+	leaf.fractal_octaves = 2
 	if kind == "broad" or kind == "bush" or kind == "oak" or kind == "birch" or kind == "poplar" or kind == "pine":
 		var blobs := []
 		var ragged := 0.0     # postrzępienie brzegu kęp (sosna: pęki igieł)
@@ -2559,15 +2690,25 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 				var a := k * TAU / nb + rng.randf_range(-0.5, 0.5)
 				blobs.append([c0 + Vector2.from_angle(a) * rng.randf_range(4.0, 7.0), rng.randf_range(2.8, 4.4)])
 			blobs.append([c0, rng.randf_range(4.0, 5.0)])
+		# skala do rozdzielczości atlasu i rozbicie każdej kępy na kilka drobniejszych (bogatsza korona)
+		var fine := []
+		for b in blobs:
+			var bc: Vector2 = c0 + ((b[0] as Vector2) - c0) * k24
+			var br: float = float(b[1]) * k24
+			fine.append([bc, br * 0.75])
+			for j in 4:
+				fine.append([bc + Vector2.from_angle(rng.randf() * TAU) * br * 0.55, br * rng.randf_range(0.38, 0.5)])
+		blobs = fine
 		for y in S:
 			for x in S:
 				var p := Vector2(x + 0.5, y + 0.5)
 				var best := 0.0
 				var shade := 0.0
+				var lim := 1.0 + leaf.get_noise_2d(x, y) * 0.17
 				for b in blobs:
 					var local: Vector2 = (p - b[0]) / float(b[1])
 					var d := local.length()
-					if d < 1.0 - (rng.randf() * ragged if ragged > 0.0 else 0.0):
+					if d < lim - (rng.randf() * ragged if ragged > 0.0 else 0.0):
 						best = 1.0
 						# każda kępa oświetlona z lewej-góry; bliżej środka korony = wyżej = jaśniej
 						var l := 1.0 - clampf((local - Vector2(-0.45, -0.5)).length() * 0.62, 0.0, 1.0)
@@ -2575,7 +2716,7 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 				if best > 0.0:
 					var rel := (p - c0) / (S * 0.5)
 					shade -= clampf((rel.x + rel.y) * 0.22, -0.15, 0.3)
-					shade += rng.randf_range(-0.08, 0.08)
+					shade += rng.randf_range(-0.08, 0.08) + leaf.get_noise_2d(x + 50, y) * 0.13
 				mask[y * S + x] = best
 				tone[y * S + x] = shade
 	elif kind == "conifer":
@@ -2624,6 +2765,10 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 			for k in rng.randi_range(9, 13):
 				var a := rng.randf() * TAU
 				segs.append([c0 + Vector2.from_angle(a) * 0.5, c0 + Vector2.from_angle(a) * rng.randf_range(3.0, 6.0), 0.5])
+		for sg in segs:
+			sg[0] = c0 + ((sg[0] as Vector2) - c0) * k24
+			sg[1] = c0 + ((sg[1] as Vector2) - c0) * k24
+			sg[2] = float(sg[2]) * k24
 		for y in S:
 			for x in S:
 				var p := Vector2(x + 0.5, y + 0.5)
@@ -2631,23 +2776,26 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 					var q := Geometry2D.get_closest_point_to_segment(p, sg[0], sg[1])
 					if p.distance_to(q) < float(sg[2]):
 						mask[y * S + x] = 1.0
-						var along := (q - c0).length() / 10.0
+						var along := (q - c0).length() / (10.0 * k24)
 						tone[y * S + x] = (0.5 + along * 0.5 if kind == "grass" else 0.62 - (p.x + p.y - S) / (S * 2.0)) + rng.randf_range(-0.1, 0.1)
 		if kind == "dead":
 			for y in S:
 				for x in S:
-					if (Vector2(x + 0.5, y + 0.5) - c0).length() < 1.6:
+					if (Vector2(x + 0.5, y + 0.5) - c0).length() < 1.6 * k24:
 						mask[y * S + x] = 1.0
 						tone[y * S + x] = 0.25      # pień
 	elif kind == "flower":
 		# kwiaty na łące: rozsypane pojedyncze główki, kilka ciemniejszych listków
 		outline = false
 		for k in rng.randi_range(8, 13):
-			var q := c0 + Vector2.from_angle(rng.randf() * TAU) * (sqrt(rng.randf()) * 8.5)
-			var fx := clampi(int(q.x), 0, S - 1)
-			var fy := clampi(int(q.y), 0, S - 1)
-			mask[fy * S + fx] = 1.0
-			tone[fy * S + fx] = 0.95
+			var q := c0 + Vector2.from_angle(rng.randf() * TAU) * (sqrt(rng.randf()) * 8.5 * k24)
+			var fx := clampi(int(q.x), 0, S - 2)
+			var fy := clampi(int(q.y), 0, S - 2)
+			for o in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)]:   # główka 2x2 (atlas w wyższej rozdzielczości)
+				mask[(fy + o.y) * S + fx + o.x] = 1.0
+				tone[(fy + o.y) * S + fx + o.x] = 0.95 if o == Vector2i.ZERO else 0.8
+			fx += 1
+			fy += 1
 			if rng.randf() < 0.45 and fx + 1 < S:
 				mask[fy * S + fx + 1] = 1.0
 				tone[fy * S + fx + 1] = 0.7
@@ -2709,29 +2857,19 @@ func _paint_canopy(img: Image, ox: int, seed_v: int, kind := "broad") -> void:
 			var t := tone[y * S + x]
 			var v: float
 			if edge:
-				v = 0.0                                   # ciemny obrys
-			elif t > 0.78:
-				v = 1.0                                   # blask
-			elif t > 0.55:
-				v = 0.78
-			elif t > 0.3:
-				v = 0.55
+				v = 0.16                                  # miękki, ciemny obrys (nie czarna kreska)
 			else:
-				v = 0.28
-			# pojedyncze ciemne "dziury" między liśćmi i jasne listki
-			if not outline:
-				pass
-			elif not edge and v >= 0.55 and rng.randf() < 0.07:
-				v = 0.28
-			elif not edge and v == 0.78 and rng.randf() < 0.12:
-				v = 1.0
+				# malarskie przejścia: 7 tonów przeplatanych macierzą Bayera 4x4
+				var bay: float = float([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5][(y % 4) * 4 + x % 4]) / 16.0
+				var tt := clampf(t + (bay - 0.5) * 0.22, 0.0, 0.999)
+				v = [0.28, 0.42, 0.55, 0.68, 0.80, 0.90, 1.0][int(tt * 7.0)]
 			img.set_pixel(ox + pad + x, pad + y, Color(v, v, v, 1.0))
 
 
 # ------------------------------------------------------------------ przezroczyste drzewa nad oddziałami
 
 const TREE_BUCKET := 200.0
-const TREE_FADED := 0.28
+const TREE_FADED := 0.14
 
 var _tree_mm: MultiMesh
 var tree_shadows: MultiMeshInstance2D  # cienie drzew - ukrywane przy dużym oddaleniu
@@ -2966,7 +3104,12 @@ func update_tree_fade(regs: Array[Regiment]) -> void:
 	var done := []
 	for idx in _tree_alpha:
 		var target := TREE_FADED if covered.has(idx) else 1.0
-		var a: float = move_toward(_tree_alpha[idx], target, 0.12)
+		var old_a: float = _tree_alpha[idx]
+		var a: float = move_toward(old_a, target, 0.12)
+		if a == old_a:
+			if a >= 1.0:
+				done.append(idx)
+			continue   # przezroczystość ustalona (drzewo stale nad żołnierzami) - bez ponownego ustawiania koloru
 		_tree_alpha[idx] = a
 		var col := _tree_col[idx]
 		col.a = a

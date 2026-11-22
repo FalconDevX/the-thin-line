@@ -213,7 +213,10 @@ func add_corpse(p: Vector2, col: Color, angle: float, horse := false, key := "",
 	var fall := 0.0 if exact else (randf_range(-0.6, 0.6) if horse else randf_range(1.0, PI) * (1.0 if randf() < 0.5 else -1.0))
 	c.corpses.append([p, col, angle + fall, horse, key])
 	if c.corpses.size() > MAX_PER_CHUNK:
-		c.corpses = c.corpses.slice(100)   # najstarsze znikają setkami - rzadkie przebudowanie buforów
+		# najstarsza setka odchodzi do osobnej warstwy, która powoli blednie (bez nagłego zniknięcia);
+		# bufory kawałka przebudowane raz na sto poległych
+		_fade_out(c, c.corpses.slice(0, 100), PackedVector3Array())
+		c.corpses = c.corpses.slice(100)
 		c.rebuild_bufs()
 	elif key == "":
 		c.no_tex += 1
@@ -230,10 +233,29 @@ func add_blood(p: Vector2, size := 1.0) -> void:
 	var b := Vector3(p.x + randf_range(-1, 1), p.y + randf_range(-1, 1), size)
 	c.blood.append(b)
 	if c.blood.size() > MAX_PER_CHUNK:
+		_fade_out(c, [], c.blood.slice(0, 100))
 		c.blood = c.blood.slice(100)
 		c.rebuild_blood()
 	else:
 		c.blood_buf.append_array(Chunk.blood_inst(b))
+
+
+const FADE_TIME := 8.0
+
+
+func _fade_out(c: Chunk, old_corpses: Array, old_blood: PackedVector3Array) -> void:
+	## Najstarsi polegli / plamy krwi rysowani dalej przez osobny węzeł pod resztą kawałka, który przez kilka
+	## sekund blednie i znika (zmiana przezroczystości węzła nie wymaga przerysowania).
+	var f := Chunk.new()
+	f.corpses = old_corpses
+	f.blood = old_blood
+	f.rebuild_bufs()
+	f.rebuild_blood()
+	f.show_behind_parent = true
+	c.add_child(f)
+	var tw := f.create_tween()
+	tw.tween_property(f, "modulate:a", 0.0, FADE_TIME).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_callback(f.queue_free)
 
 
 func add_crater(p: Vector2, size := 1.0) -> void:
@@ -264,3 +286,47 @@ func _process(delta: float) -> void:
 		if c.dirty:
 			c.dirty = false
 			c.queue_redraw()
+
+
+# ------------------------------------------------------------------ test (-- --autotest --shots --corpsetest)
+
+var _ct_t := -1.0
+var _ct_n := 0
+
+
+func _ready() -> void:
+	set_physics_process(OS.get_cmdline_user_args().has("--corpsetest"))
+
+
+func _physics_process(delta: float) -> void:
+	## Test zanikania: do jednego kawałka wpadają polegli aż ponad limit; zrzuty przed, tuż po i w trakcie blednięcia
+	## najstarszej setki (corpse_<n>.png) - nie powinno być nagłej dziury.
+	var b := Regiment.battle
+	if b == null or b.cam == null or Regiment.sprite_tex.is_empty():
+		return
+	if _ct_t < 0.0:
+		_ct_t = 0.0
+	_ct_t += delta
+	var c := Vector2(floorf(b.map_size.x * 0.5 / CHUNK) * CHUNK + CHUNK * 0.5, floorf(b.map_size.y * 0.5 / CHUNK) * CHUNK + CHUNK * 0.5)
+	b.cam.position = c
+	b.cam.set_zoom_instant(1.1)
+	for r in b.regiments:
+		r.visible = false
+	var keys: Array = Regiment.sprite_tex.keys().filter(func(k): return not String(k).begins_with("horse"))
+	if _ct_t > 2.0 and _ct_n < 1000:
+		for k in 12:
+			add_corpse(c + Vector2(randf_range(-380, 380), randf_range(-380, 380)), Color.GRAY, randf() * TAU, false, keys[randi() % keys.size()])
+			add_blood(c + Vector2(randf_range(-380, 380), randf_range(-380, 380)), 1.0)
+			_ct_n += 1
+	for n in [888, 1000]:
+		if _ct_n >= n and not has_meta("ct%d" % n):
+			set_meta("ct%d" % n, _ct_t)
+	if has_meta("ct1000"):
+		var t0: float = get_meta("ct1000")
+		for ts in [0.3, 3.0, 6.0, 9.0]:
+			if _ct_t >= t0 + ts and _ct_t - delta < t0 + ts:
+				get_viewport().get_texture().get_image().save_png("user://corpse_%d.png" % int(ts * 10))
+				print("corpsetest ", ts, " chunk children=", (_chunks.values()[0] as Node).get_child_count())
+	if has_meta("ct888") and not has_meta("ct888s") and _ct_t > float(get_meta("ct888")) + 0.3:
+		set_meta("ct888s", true)
+		get_viewport().get_texture().get_image().save_png("user://corpse_pre.png")
