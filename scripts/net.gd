@@ -603,7 +603,7 @@ func _r_cmd(c: Array) -> void:
 # Pułk, któremu nic się nie zmieniło, nie jest wysyłany; każdy co KEY_FRAMES klatek idzie w całości (odtworzenie po stracie).
 # Gość po wczytaniu sceny prosi o pełny stan (M_SYNC_REQ) - host odsyła wszystkie M_STATIC i listę pułków (M_SYNC).
 
-const PROTO := 2                 # wersja protokołu - inna u hosta i gościa = odmowa połączenia
+const PROTO := 3                 # wersja protokołu - inna u hosta i gościa = odmowa połączenia
 const PKT_MAX := 1200            # bajtów na pakiet (poniżej MTU - bez fragmentacji)
 const KEY_FRAMES := 15           # pełny stan pułku co tyle snapshotów (1,5 s)
 const SOFT_FRAMES := 5           # same morale/kondycja/amunicja: najwyżej co tyle snapshotów
@@ -1045,7 +1045,6 @@ func _enc_reg(r: Regiment, st: Dictionary, key: bool) -> PackedByteArray:
 	# --- stan "miękki" (płynnie zmienne liczby - najwyżej co SOFT_FRAMES)
 	var s := StreamPeerBuffer.new()
 	s.put_half(r.morale)
-	s.put_half(r.stamina)
 	s.put_u8(clampi(int(r.ammo_frac() * 255.0 + 0.5), 0, 255))
 	s.put_half(maxf(0.0, r.flanked_until - b.sim_time))
 	var soft := s.data_array
@@ -1397,7 +1396,6 @@ func _apply_reg(r: Regiment, sp: StreamPeerBuffer, mask: int) -> bool:
 		var fx := sp.get_float()
 		flag_pos = Vector2(fx, sp.get_float())
 	var morale := sp.get_half()
-	var stamina := sp.get_half()
 	var ammo := sp.get_u8() / 255.0
 	var flanked := sp.get_half()
 	var mt := Vector2.ZERO
@@ -1452,7 +1450,6 @@ func _apply_reg(r: Regiment, sp: StreamPeerBuffer, mask: int) -> bool:
 	r._flag_down = flag_down
 	if flag_down > 0.0:
 		r._flag_pos = flag_pos
-	r.stamina = stamina
 	r.cartridges = ammo * Regiment.AMMO_PER_MAN * n
 	if mask & 1:
 		r.move_target = mt

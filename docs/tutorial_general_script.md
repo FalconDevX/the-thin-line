@@ -22,7 +22,7 @@ Kwestie w kolejności lekcji, dokładnie takie jak w grze (`scripts/tutorial.gd`
 
 *Zaznaczanie pułku lewym kliknięciem.*
 
-> Bien. Now speak to your men. Left-click a regiment - its portrait card or the soldiers themselves - and it is yours to command. The panel on the right shows its men, morale and stamina.
+> Bien. Now speak to your men. Left-click a regiment - its portrait card or the soldiers themselves - and it is yours to command. The panel on the right shows its men, morale and ammunition.
 
 **Zadanie:** Left-click the marked battalion: the 1st Line
 

@@ -1819,8 +1819,7 @@ func _draw_cards() -> void:
 			idx += 1
 		x += ARMY_GAP - BANNER_GAP
 	if tip_r != null:
-		var fat := tip_r.fatigue_name()
-		_tooltip("%s  -  %s%s" % [tip_r.reg_name, tip_r.unit_type, ("  -  " + fat) if fat != "" else ""], tip_at)
+		_tooltip("%s  -  %s" % [tip_r.reg_name, tip_r.unit_type], tip_at)
 
 
 func _scroll_arrow(r: Rect2, dir: int, enabled: bool) -> void:
@@ -1835,7 +1834,7 @@ func _scroll_arrow(r: Rect2, dir: int, enabled: bool) -> void:
 
 
 # --- karty pułków na pergaminie: portret jak plama farby na papierze, granatowa tabliczka z liczbą ludzi,
-# po bokach wąskie słupki (zielony - ludzie, złoty - morale), u góry kondycja (błękit) i amunicja, pod kartą stan pułku
+# po bokach wąskie słupki (zielony - ludzie, złoty - morale), u góry amunicja, pod kartą stan pułku
 const STRIP_PAPER := Color(0.87, 0.79, 0.62)
 const PAPER_CARD := Color(0.84, 0.78, 0.64)
 const FRAME_DK := Color(0.29, 0.20, 0.11)
@@ -1843,7 +1842,6 @@ const FRAME_GOLD := Color(0.74, 0.60, 0.32)
 const NAVY := Color(0.11, 0.14, 0.28)
 const MEN_GREEN := Color(0.40, 0.62, 0.28)
 const MORALE_CARD := Color(0.86, 0.60, 0.10)   # morale na kartach: to samo złoto co w panelu i na znaczniku (ciemniejsze - na papierze)
-const STAMINA := Color(0.42, 0.74, 0.96)       # kondycja (zmęczenie): jasny błękit wszędzie
 const AMMO := Color(0.90, 0.88, 0.80)          # amunicja piechoty
 const INK_RED := Color(0.62, 0.10, 0.08)
 var _paper: Texture2D
@@ -1979,11 +1977,10 @@ func _draw_banner(r: Regiment, rect: Rect2, t: float, acol := Color(0, 0, 0, 0))
 	var bar := Rect2(rect.position.x + 1.0, rect.position.y + 12.0, bwid, rect.size.y - 50.0)
 	_pbar(bar, r.health_frac(), MEN_GREEN)
 	_pbar(Rect2(rect.end.x - 1.0 - bwid, bar.position.y, bwid, bar.size.y), r.morale / 100.0, MORALE_CARD)
-	# u góry portretu: kondycja i (piechota) amunicja - cienkie poziome paski
+	# u góry portretu: (piechota) amunicja - cienki poziomy pasek
 	var hy := pic.position.y + (6.0 if acol.a > 0.0 else 1.0)
-	_hbar(Rect2(pic.position.x + 1.0, hy, pic.size.x - 2.0, 2.5), r.stamina / 100.0, STAMINA if r.stamina >= 25.0 else BAD)
 	if r.kind == "inf":
-		_hbar(Rect2(pic.position.x + 1.0, hy + 4.0, pic.size.x - 2.0, 2.5), r.ammo_frac(), AMMO.darkened(0.35) if r.ammo_frac() > 0.2 else BAD)
+		_hbar(Rect2(pic.position.x + 1.0, hy, pic.size.x - 2.0, 2.5), r.ammo_frac(), AMMO.darkened(0.35) if r.ammo_frac() > 0.2 else BAD)
 	_plaque(rect, "%d" % r.alive_count(), r.selected, pulse * 0.8)
 	# stan pułku: karteczka pod kartą
 	var st := ""
@@ -2120,7 +2117,6 @@ func _tooltip(s: String, at: Vector2) -> void:
 
 const TIP_MEN := "Men: soldiers still standing out of the regiment's full strength."
 const TIP_MORALE := "Morale: the will to fight. Losses, flanking and isolation lower it; at zero the regiment routs."
-const TIP_STAMINA := "Stamina: running, charging and melee tire the men. Tired regiments reload slower and break sooner - rest them."
 const TIP_AMMO := "Cartridges left. Out of ammunition, infantry can only fight with the bayonet."
 
 
@@ -2129,10 +2125,6 @@ func _stat_row(p: Rect2, y: float, label: String, frac: float, col: Color, value
 	_bar(Rect2(p.position.x + 80, y, SIDE_W - 150, 10), frac, col)
 	_text(value, Vector2(p.end.x - 12, y + 10), 12, CREAM, 2, false)
 	_tip(Rect2(p.position.x + 6, y - 4, SIDE_W - 12, 17), tip)
-
-
-func _stamina_col(v: float) -> Color:
-	return STAMINA if v >= 25.0 else BAD
 
 
 func _status_text(r: Regiment, long := true) -> String:
@@ -2164,8 +2156,6 @@ func _status_text(r: Regiment, long := true) -> String:
 		st += "  -  SURROUNDED"
 	elif r.is_flanked():
 		st += "  -  flanked"
-	elif long and r.fatigue_name() != "":
-		st += "  -  " + r.fatigue_name()
 	return st
 
 
@@ -2196,8 +2186,6 @@ func _draw_unit_panel() -> void:
 		_stat_row(p, y, "Men", r.health_frac(), GOOD, "%d / %d" % [r.alive_count(), r.initial_count], TIP_MEN)
 		y += 18.0
 		_stat_row(p, y, "Morale", r.morale / 100.0, MORALE, "%d%%" % int(r.morale), TIP_MORALE)
-		y += 18.0
-		_stat_row(p, y, "Stamina", r.stamina / 100.0, _stamina_col(r.stamina), "%d%%" % int(r.stamina), TIP_STAMINA)
 		if r.kind == "inf":
 			y += 18.0
 			var af := r.ammo_frac()
@@ -2218,19 +2206,15 @@ func _draw_unit_panel() -> void:
 		var cap := 0
 		var hsum := 0.0
 		var mor := 0.0
-		var sta := 0.0
 		for r in sel:
 			men += r.alive_count()
 			cap += r.initial_count
 			hsum += r.health_frac() * r.initial_count
 			mor += r.morale
-			sta += r.stamina
 		var y := p.position.y + 46.0
 		_stat_row(p, y, "Men", hsum / maxf(1.0, cap), GOOD, "%d" % men, TIP_MEN)
 		y += 18.0
 		_stat_row(p, y, "Morale", mor / sel.size() / 100.0, MORALE, "%d%%" % int(mor / sel.size()), TIP_MORALE)
-		y += 18.0
-		_stat_row(p, y, "Stamina", sta / sel.size() / 100.0, _stamina_col(sta / sel.size()), "%d%%" % int(sta / sel.size()), TIP_STAMINA)
 		y += 26.0
 		var x := p.position.x + 12.0
 		for r in sel:
@@ -3710,11 +3694,10 @@ func _draw_icon(r: Regiment, xf: Transform2D, t: float, labels_on := false) -> v
 	if r.in_water_ratio > 0.2:
 		draw_arc(sp, 26.0, 0, TAU, 24, Color(0.5, 0.75, 1.0, a), 2.0)
 	var y := sp.y + CARD.y * 0.5 + 5.0
-	# paski: ludzie (zielony), morale (złoty), kondycja (błękit)
-	draw_rect(Rect2(sp.x - 18, y - 1, 36, 12.5), Color(0, 0, 0, 0.6 * a))
+	# paski: ludzie (zielony), morale (złoty)
+	draw_rect(Rect2(sp.x - 18, y - 1, 36, 9.0), Color(0, 0, 0, 0.6 * a))
 	draw_rect(Rect2(sp.x - 17, y, 34.0 * r.health_frac(), 3.0), Color(GOOD, a))
 	draw_rect(Rect2(sp.x - 17, y + 4.0, 34.0 * r.morale / 100.0, 3.0), Color(MORALE, a))
-	draw_rect(Rect2(sp.x - 17, y + 8.0, 34.0 * r.stamina / 100.0, 2.5), Color(_stamina_col(r.stamina), a))
 	if (battle.cam.zoom.x > 0.2 or r.selected) and not labels_on:
 		var label := r.reg_name
 		if ally:

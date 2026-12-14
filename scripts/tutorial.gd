@@ -15,7 +15,7 @@ const STEPS := [
 		"First, a commander must see. Move your view with W, A, S, D or by dragging with the middle mouse button, and turn the mouse wheel to come closer or to rise above the field. From high up you see the whole battle; close in you see every bayonet.",
 		"Move the camera and zoom in or out"],
 	["select", "Your voice",
-		"Bien. Now speak to your men. Left-click a regiment - its portrait card or the soldiers themselves - and it is yours to command. The panel on the right shows its men, morale and stamina.",
+		"Bien. Now speak to your men. Left-click a regiment - its portrait card or the soldiers themselves - and it is yours to command. The panel on the right shows its men, morale and ammunition.",
 		"Left-click the marked battalion: the 1st Line"],
 	["march", "The march",
 		"A regiment goes where you point. Right-click the ground and the battalion marches there, keeping its ranks. Short moves are made in line; long marches they make in column, which is faster but helpless if caught.",

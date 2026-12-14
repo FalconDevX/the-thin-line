@@ -192,7 +192,6 @@ var _mt := PackedFloat32Array()          # mnożniki prędkości dla typów tere
 var surround_mask := 0             # 8 sektorów wokół pułku zajętych przez wroga
 var flanked_until := -100.0        # do kiedy pokazujemy "oskrzydlony" (trafienie z boku/tyłu)
 var _rout_since := -100.0
-var stamina := 100.0              # kondycja: bieg, szarża i walka męczą; odpoczynek przywraca
 var speed_cap := -1.0             # wspólne tempo dywizji (prędkość najwolniejszego pułku w rozkazie), -1 = brak
 var _surrender_acc := 0.0         # ułamki żołnierzy, którzy już się poddają (kapitulacja stopniowa)
 var _surrendering := false
@@ -1577,49 +1576,6 @@ func simulate(dt: float) -> void:
 			Battle.pf("r_charge", t0)
 	_update_morale(dt)
 	_update_ammo(dt)
-	_update_stamina(dt)
-
-
-func stamina_f() -> float:
-	return stamina / 100.0
-
-
-func _update_stamina(dt: float) -> void:
-	## Kondycja: marsz męczy lekko, bieg/szarża i walka wręcz mocno; stojąc odpoczywa (w kwaterach szybciej).
-	## Zmęczony pułk wolniej biega, wolniej ładuje, słabiej walczy i szarżuje - nie da się wiecznie rzucać tych samych ludzi.
-	var d := 0.0
-	match state:
-		State.IDLE:
-			d = 4.0 if garrisoned else (1.2 if fire_target != null else 2.5)
-		State.MOVING:
-			d = -0.12 if (kind == "cav" or limber_u >= 1.0) else -0.2
-			if slow_pace:
-				d = 0.25   # wolnym krokiem ludzie i konie powoli odzyskują siły
-			var c := battle.terrain.cell_at(center)
-			if c == Terrain.FORD or c == Terrain.SWAMP or c == Terrain.WATER or c == Terrain.RAVINE:
-				d -= 0.6
-		State.CHARGING:
-			if not waypoints.is_empty():
-				d = -0.2
-			else:
-				d = -5.0 if kind == "cav" else -3.5
-		State.MELEE:
-			d = -1.6
-		State.ROUTING:
-			d = -1.5
-	if d > 0.0 and is_blown():
-		d *= 0.4   # zdyszane konie dochodzą do siebie powoli
-	if d < 0.0:
-		d *= float(Battle.UNIT_TYPES[unit_key].get("fatigue", 1.0))   # odporni na zmęczenie (np. grenadierzy)
-	stamina = clampf(stamina + d * dt, 0.0, 100.0)
-
-
-func fatigue_name() -> String:
-	if stamina < 25.0:
-		return "exhausted"
-	if stamina < 55.0:
-		return "tired"
-	return ""
 
 
 func _die() -> void:
@@ -2026,9 +1982,9 @@ func _charge_impact(morale_only := false) -> void:
 	for e in melee_enemies:
 		var dm := e.hit_dir_mult(center)
 		if kind == "cav":
-			# zmęczone konie nie mają rozpędu - szarża z wyczerpania traci połowę siły
+			# zdyszane konie (tuż po szarży) nie mają rozpędu - szarża traci połowę siły
 			var power := float(Battle.UNIT_TYPES[unit_key].get("charge", 1.6 if base_key == "lancers" else 1.0)) * dm \
-				* lerpf(0.45, 1.0, stamina_f()) * (1.2 if wedge else 1.0) * (0.5 if is_blown() else 1.0)
+				* (1.2 if wedge else 1.0) * (0.5 if is_blown() else 1.0)
 			if e.kind == "inf" and e.rank_count() >= 6 and not e.square and e.state != State.MOVING:
 				power *= 0.8   # głęboka kolumna stojąca w miejscu - jeźdźcy grzęzną w masie ludzi
 			# Cienka linia (1-2 szeregi) nie zatrzyma koni: jazda przebija ją na wylot. Okrążony pułk nie ma
@@ -2087,11 +2043,11 @@ func _charge_impact(morale_only := false) -> void:
 						break
 		else:
 			var col_k := 1.25 if rank_count() >= 6 else 1.0   # kolumna szturmowa: masa i bęben dodają impetu
-			e.morale -= 6.5 * dm * discipline / e.discipline * lerpf(0.5, 1.0, stamina_f()) * col_k
+			e.morale -= 6.5 * dm * discipline / e.discipline * col_k
 			# Test ducha przed starciem na bagnety: zwykle jedna strona ustępuje, zanim dojdzie do kłucia.
 			if e.kind == "inf" and e.state != State.ROUTING and e.state != State.MELEE:
-				var mine := morale * discipline * lerpf(0.6, 1.0, stamina_f()) * col_k * dm
-				var theirs := e.morale * e.discipline * lerpf(0.6, 1.0, e.stamina_f()) * (1.15 if e.braced_against(center) else 0.9)
+				var mine := morale * discipline * col_k * dm
+				var theirs := e.morale * e.discipline * (1.15 if e.braced_against(center) else 0.9)
 				if mine > theirs * 1.35:
 					e.morale -= 15.0 / e.discipline   # obrońcy nie wytrzymują widoku bagnetów
 				elif theirs > mine * 1.5:
@@ -2115,7 +2071,7 @@ func _charge_contacts() -> void:
 	if foes.is_empty():
 		return
 	var base_power := float(Battle.UNIT_TYPES[unit_key].get("charge", 1.6 if base_key == "lancers" else 1.0)) \
-		* lerpf(0.55, 1.0, stamina_f()) * (1.2 if wedge else 1.0) * (0.5 if is_blown() else 1.0)
+		* (1.2 if wedge else 1.0) * (0.5 if is_blown() else 1.0)
 	var now := battle.sim_time
 	var hits := 0
 	# tylko wrodzy żołnierze w zasięgu naszego pułku (zwykle pierwsze szeregi), nie cały pułk wroga
@@ -2351,7 +2307,7 @@ func _move(dt: float) -> void:
 					base_spd = minf(base_spd, speed_cap)   # dywizja maszeruje razem - tempem najwolniejszego
 				if battle.sim_time < _disengage_until:
 					base_spd = maxf(base_spd, run_speed * _disengage_pace())   # odwrót z walki biegiem (jazda galopem)
-				var spd := base_spd * tmult * lerpf(0.8, 1.0, stamina / 100.0)
+				var spd := base_spd * tmult
 				if _in_column:
 					# kolumna: na drodze dużo szybciej; czeka na ogon, gdy się rozciągnie
 					spd = walk_speed * move_mult() * Terrain.mult_for(battle.terrain.cell_at(center), kind, true)
@@ -2426,7 +2382,7 @@ func _move(dt: float) -> void:
 					set_facing(move_facing)
 		State.CHARGING when kind == "cav" and _charge_contact_t >= 0.0:
 			# przejazd szarży: blok pędzi dalej prosto przed siebie, tym wolniej, im więcej koni ugrzęzło w szeregu wroga
-			var spd := run_speed * lerpf(0.6, 1.0, stamina / 100.0) * lerpf(0.5, 1.0, clampf(_momentum, 0.0, 1.0))   # blok prze naprzód, nawet gdy część koni ugrzęzła
+			var spd := run_speed * lerpf(0.5, 1.0, clampf(_momentum, 0.0, 1.0))   # blok prze naprzód, nawet gdy część koni ugrzęzła
 			center += forward() * spd * tmult * dt
 			move_facing = facing
 		State.CHARGING:
@@ -2450,7 +2406,7 @@ func _move(dt: float) -> void:
 					facing = rotate_toward(facing, to.angle(), (1.2 if kind == "cav" else 0.8) * dt)
 				# rozpędzanie: najpierw marsz, potem bieg/galop; zmęczeni biegną wolniej
 				var accel := 30.0 if kind == "cav" else 8.0
-				var top := run_speed * lerpf(0.6, 1.0, stamina / 100.0)
+				var top := run_speed
 				if not waypoints.is_empty():
 					top = walk_speed * 1.2   # dojście do przeprawy marszem, szarża dopiero na drugim brzegu
 				var spd := minf(top, maxf(walk_speed * 0.5, reg_vel.length() / maxf(tmult, 0.1) + accel * dt))
@@ -2667,7 +2623,7 @@ func _update_soldiers(dt: float) -> void:
 		if _direct and state == State.MOVING and not free_move:
 			free_move = true
 			cohesion_sum += p.distance_to(goal)
-			spd = walk_speed * move_mult() * lerpf(0.85, 1.0, stamina / 100.0)
+			spd = walk_speed * move_mult()
 			if battle.sim_time < _disengage_until:
 				spd = maxf(spd, run_speed * _disengage_pace())   # odwrót z walki: biegiem (jazda galopem), żeby oderwać się od wroga
 		var to := goal - p
@@ -2810,9 +2766,7 @@ func _melee_strike(i: int, er: Regiment, ei: int) -> void:
 	var p := s_pos[i]
 	var ep := er.s_pos[ei]
 	var dm := er.hit_dir_mult(p)
-	# zmęczenie: wyczerpani bronią się i atakują słabiej
-	var chance := 0.2 * melee_skill / er.melee_def * dm \
-		* lerpf(0.6, 1.0, stamina_f()) / lerpf(0.75, 1.0, er.stamina_f())
+	var chance := 0.2 * melee_skill / er.melee_def * dm
 	if er.state == State.ROUTING:
 		chance *= 2.0
 	# szyk rozbity szarżą: ludzie walczą pojedynczo, bez sąsiadów po bokach
@@ -2867,7 +2821,7 @@ func _update_soldiers_native(dt: float, n: int, fire_slots: int, in_melee: bool,
 		float(retarget), float(through), float(disengaging), bf, float(_direct and state == State.MOVING),
 		float(square), center.x, center.y, facing, spacing, rank_spacing,
 		jitter_scale, float(nfiles), run_speed, run_speed * 1.05,
-		walk_speed * move_mult() * lerpf(0.85, 1.0, stamina / 100.0),
+		walk_speed * move_mult(),
 		run_speed * _disengage_pace(), catch_up, base_vel.x, base_vel.y,
 		reg_vel.x, reg_vel.y, float(reg_block_still), flee_dir.x, flee_dir.y,
 		float(fire_target != null), ftc.x, ftc.y, float(fire_slots), float(not slot_aims.is_empty())])
@@ -3436,7 +3390,7 @@ func _fire(i: int) -> void:
 		return
 	cartridges -= 1.0
 	_smoke = minf(1.0, _smoke + 0.45 / maxf(1.0, files_for(s_pos.size())))
-	s_reload[i] = reload_time * randf_range(0.85, 1.3) / discipline / lerpf(0.75, 1.0, stamina_f())
+	s_reload[i] = reload_time * randf_range(0.85, 1.3) / discipline
 	if not officer_alive:
 		s_reload[i] *= randf_range(0.8, 1.5)   # bez komendy każdy ładuje i strzela we własnym rytmie
 	# swoi na linii strzału: kolega tuż przed lufą - żołnierz wstrzymuje ogień; dalej stojący może dostać kulę
@@ -3766,7 +3720,7 @@ func _update_morale(dt: float) -> void:
 	elif surround_count() >= 3 and (surround_mask & _rear_bits()) != 0 and state == State.MELEE:
 		morale -= 1.0 * dt / discipline   # wróg na tyłach
 
-	if state != State.ROUTING and now - last_casualty_time <= 3.0 and not surrounded and stamina >= 25.0:
+	if state != State.ROUTING and now - last_casualty_time <= 3.0 and not surrounded:
 		# pod ogniem: oficerowie i sąsiedzi podtrzymują szyk - duch wraca powoli nawet w trakcie strat
 		morale = minf(morale + (0.35 + 0.2 * mini(support, 2)) * discipline * dt, maxf(cap, morale))
 	if now - last_casualty_time > 3.0 and in_water_ratio < 0.1 and not surrounded:
@@ -3781,8 +3735,6 @@ func _update_morale(dt: float) -> void:
 		else:
 			rate *= 1.0 + 0.25 * mini(support, 2)   # wsparcie sąsiadów: szybciej odzyskują ducha
 			rate *= 1.0 + battle.aura_at(self)      # Napoleon, marszałek, żandarmeria w pobliżu
-			if stamina < 25.0:
-				rate *= 0.5                         # wyczerpani dochodzą do siebie wolniej
 		morale = minf(morale + rate * dt, maxf(cap, morale))
 
 	# Osamotniona piechota/artyleria pod ogniem lub w zwarciu: bez wsparcia duch słabnie.
@@ -3804,7 +3756,7 @@ func _update_morale(dt: float) -> void:
 			morale -= minf(r - 1.0, 2.0) * 0.7 * dt / discipline
 	morale = clampf(morale, 0.0, 100.0)
 
-	var break_at := 25.0 if stamina < 20.0 else 18.0   # wyczerpani pękają szybciej
+	var break_at := 18.0
 	var min_ratio := 0.4     # po stracie ~60% ludzi pułk nie jest już zdolny do walki
 	if Battle.UNIT_TYPES[unit_key].get("steadfast", false):
 		break_at = 6.0      # Grenadierzy Pieszy Gwardii: "Gwardia umiera, ale się nie poddaje"
